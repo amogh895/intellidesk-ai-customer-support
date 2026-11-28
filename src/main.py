@@ -24,6 +24,12 @@ from src.auth import (
 from src.config.config import settings
 from src.pii import redact_pii
 from src.sse_manager import sse_broadcaster
+from src.db_mongo import (
+    is_mongo_active,
+    sync_claim_stage_mongo,
+    resolve_approval_mongo,
+    seed_relational_to_mongo
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("intellidesk")
@@ -61,6 +67,12 @@ app.add_middleware(
 def on_startup():
     init_db()
     logger.info("IntelliDesk Database tables initialized.")
+    if is_mongo_active():
+        try:
+            seed_relational_to_mongo()
+            logger.info("MongoDB collections synchronized and active.")
+        except Exception as e:
+            logger.warning(f"Initial MongoDB sync deferred: {e}")
 
 # Request / Response Models
 class LoginRequest(BaseModel):
@@ -100,14 +112,36 @@ def health_check(db=Depends(get_db)):
     vector_count = db.query(PolicyChunkModel).count()
     customer_count = db.query(CustomerModel).count()
     staff_count = db.query(StaffModel).count()
+    mongo_up = is_mongo_active()
     return {
         "status": "healthy",
         "database": "connected",
+        "mongodb": "connected" if mongo_up else "standby",
         "vector_embeddings": vector_count,
         "customers_seeded": customer_count,
         "staff_seeded": staff_count,
         "timestamp": datetime.utcnow().isoformat()
     }
+
+@app.get("/api/mongo/status")
+def mongo_status():
+    """Returns MongoDB live connection status and syncing mode."""
+    connected = is_mongo_active()
+    return {
+        "mongodb_connected": connected,
+        "mode": "mongodb_atlas_or_local" if connected else "relational_fallback",
+        "description": "Real-time MongoDB collections synchronization layer"
+    }
+
+@app.post("/api/mongo/sync")
+def mongo_sync_all(current_staff: Dict[str, Any] = Depends(get_current_staff)):
+    """Triggers an on-demand full sync of all entities into MongoDB collections."""
+    if not is_mongo_active():
+        return {
+            "status": "standby",
+            "message": "MongoDB is currently offline. Provide a valid MONGO_URI in .env to enable real-time cloud sync."
+        }
+    return seed_relational_to_mongo()
 
 # ─── REAL 2-REALM AUTHENTICATION (STAFF & CUSTOMER) ───
 
@@ -901,6 +935,18 @@ def resolve_approval_decision(
     db.add(audit)
     db.commit()
 
+    try:
+        resolve_approval_mongo(
+            approval_id=appr.id,
+            approved=req.approved,
+            reason_code=req.reason_code,
+            note=req.note,
+            resolved_by=actor_name,
+            dual_approver=req.second_approver
+        )
+    except Exception as e:
+        logger.warning(f"MongoDB approval sync notice: {e}")
+
     # Emit real-time SSE events to all connected staff sessions
     event_payload = {
         "id": appr.id,
@@ -1363,6 +1409,11 @@ def update_claim_stage(
     )
     db.add(audit)
     db.commit()
+
+    try:
+        sync_claim_stage_mongo(claim_id, req.stage, updated_by=current_staff.get('name', 'Staff'))
+    except Exception as e:
+        logger.warning(f"MongoDB claim stage sync notice: {e}")
 
     # Emit real-time SSE stream update
     sse_broadcaster.broadcast_to_staff("ticket_updated", {
