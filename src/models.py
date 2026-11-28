@@ -146,6 +146,7 @@ class CustomerConversationModel(Base):
     customer_name = Column(String, nullable=False)
     agent_id = Column(String, nullable=False)
     agent_name = Column(String, nullable=False)
+    team = Column(String, default="Team Alpha", index=True)
     channel = Column(String, default="Voice Intake (STT)") # Voice Intake (STT), Text Chat
     caller_sentiment = Column(String, default="neutral") # neutral, anxious, frustrated
     transcript = Column(Text, nullable=False)

@@ -111,18 +111,26 @@ export default function App() {
     }
   }, [voiceIntake.transcript]);
 
-  // ─── REAL-TIME SSE SUBSCRIPTION FOR CUSTOMER PORTAL ───
+  const DEMO_CUSTOMERS = [
+    { id: "CRM-101", name: "Rahul Verma", email: "rahul.verma@example.com", policy: "POL-NB-2026-9921", type: "Comprehensive Private Car Policy" },
+    { id: "CRM-102", name: "Priya Sharma", email: "priya.sharma@example.com", policy: "POL-NB-2026-4410", type: "Third Party + Theft Coverage" },
+    { id: "CRM-103", name: "Amit Patel", email: "amit.patel@example.com", policy: "POL-NB-2026-1189", type: "Commercial Fleet Vehicle Policy" }
+  ];
+  const [selectedDemoCustomerId, setSelectedDemoCustomerId] = useState("CRM-101");
+
+  // ─── REAL-TIME SSE SUBSCRIPTION FOR CUSTOMER PORTAL (CONFIDENTIAL) ───
   useEffect(() => {
     if (portalAuth.isAuthenticated && portalAuth.customer?.id) {
       const custId = portalAuth.customer.id;
-      const sseUrl = `${API_URL}/portal/requests/stream?customer_id=${custId}`;
+      const tokenParam = portalAuth.token ? `&token=${encodeURIComponent(portalAuth.token)}` : "";
+      const sseUrl = `${API_URL}/portal/requests/stream?customer_id=${custId}${tokenParam}`;
       const eventSource = new EventSource(sseUrl);
 
       eventSource.addEventListener("request_updated", (e) => {
         try {
           const data = JSON.parse(e.data);
           showToast(`🔔 Real-Time Update: Staff approved answer for request ${data.id || ""}`);
-          fetchCustomerRequests(portalAuth.token);
+          fetchCustomerRequests(portalAuth.token, custId);
         } catch (err) {
           console.error("Error parsing customer SSE event:", err);
         }
@@ -136,15 +144,23 @@ export default function App() {
         eventSource.close();
       };
     }
-  }, [portalAuth.isAuthenticated, portalAuth.customer?.id]);
+  }, [portalAuth.isAuthenticated, portalAuth.customer?.id, portalAuth.token]);
 
-  const handlePortalDemoLogin = async () => {
+  const handlePortalDemoLogin = async (targetCustomerId = selectedDemoCustomerId) => {
+    // Clear any previous customer's session state first to ensure strict chat confidentiality
+    setPortalRequests([]);
+    setSelectedPortalRequest(null);
+    setPortalTextQuery("");
+    setPortalVoiceConfirmedQuery("");
+
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
+      const timeoutId = setTimeout(() => controller.abort(), 3000);
 
       const res = await fetch(`${API_URL}/portal/auth/demo-login`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ customer_id: targetCustomerId }),
         signal: controller.signal
       });
       clearTimeout(timeoutId);
@@ -157,7 +173,7 @@ export default function App() {
           token: data.access_token
         });
         showToast(`Authenticated Demo Customer: ${data.customer.name} (${data.customer.id})`);
-        fetchCustomerRequests(data.access_token);
+        fetchCustomerRequests(data.access_token, data.customer.id);
         return;
       }
     } catch {
@@ -168,6 +184,12 @@ export default function App() {
 
   const handlePortalCustomerLogin = async (e) => {
     e.preventDefault();
+    // Clear any previous customer's session state first to ensure strict chat confidentiality
+    setPortalRequests([]);
+    setSelectedPortalRequest(null);
+    setPortalTextQuery("");
+    setPortalVoiceConfirmedQuery("");
+
     const form = e.target;
     const emailInput = form.email.value.trim().toLowerCase();
     const password = form.password.value;
@@ -187,7 +209,7 @@ export default function App() {
           token: data.access_token
         });
         showToast(`Authenticated Customer: ${data.customer.name} (${data.customer.id})`);
-        fetchCustomerRequests(data.access_token);
+        fetchCustomerRequests(data.access_token, data.customer.id);
         return;
       } else {
         const errData = await res.json().catch(() => ({}));
@@ -198,14 +220,30 @@ export default function App() {
     }
   };
 
-  const fetchCustomerRequests = async (token) => {
+  const handlePortalLogout = () => {
+    // Completely wipe all customer session data, requests, and drafts for privacy
+    setPortalAuth({ isAuthenticated: false, customer: null, token: null });
+    setPortalRequests([]);
+    setSelectedPortalRequest(null);
+    setPortalTextQuery("");
+    setPortalVoiceConfirmedQuery("");
+    setPortalTab("submit");
+    setAppRealm("landing");
+  };
+
+  const fetchCustomerRequests = async (token, expectedCustomerId) => {
+    const custId = expectedCustomerId || portalAuth.customer?.id;
     try {
       const res = await fetch(`${API_URL}/portal/requests`, {
         headers: { Authorization: `Bearer ${token || ""}` }
       });
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data)) setPortalRequests(data);
+        if (Array.isArray(data)) {
+          // Strict client-side confidentiality guard: only retain requests belonging to this customer
+          const scopedData = custId ? data.filter(r => r.customer_id === custId) : data;
+          setPortalRequests(scopedData);
+        }
       }
     } catch {
       console.log("Offline portal requests fetch");
@@ -308,16 +346,17 @@ export default function App() {
 
   useEffect(() => {
     if (user.role !== "Support Agent") {
-      fetch(`${API_URL}/conversations?user_role=${encodeURIComponent(user.role)}`, {
+      const qTeam = user.team ? `&team=${encodeURIComponent(user.team)}` : "";
+      fetch(`${API_URL}/conversations?user_role=${encodeURIComponent(user.role)}${qTeam}`, {
         headers: user.token ? { "Authorization": `Bearer ${user.token}` } : {}
       })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (Array.isArray(data) && data.length > 0) setConversations(data);
+          if (Array.isArray(data)) setConversations(data);
         })
         .catch(() => {});
     }
-  }, [user.role]);
+  }, [user.role, user.team, user.token]);
 
   const fetchRealData = async (tokenOverride) => {
     const activeToken = tokenOverride || user.token;
@@ -357,7 +396,8 @@ export default function App() {
       if (resPipe && resPipe.ok) setPipelineClaims(await resPipe.json());
 
       if (user.role !== "Support Agent") {
-        const resConv = await fetch(`${API_URL}/conversations?user_role=${encodeURIComponent(user.role)}`, { headers }).catch(() => null);
+        const qTeam = user.team ? `&team=${encodeURIComponent(user.team)}` : "";
+        const resConv = await fetch(`${API_URL}/conversations?user_role=${encodeURIComponent(user.role)}${qTeam}`, { headers }).catch(() => null);
         if (resConv && resConv.ok) {
           const dataConv = await resConv.json();
           if (Array.isArray(dataConv)) setConversations(dataConv);
@@ -415,7 +455,7 @@ export default function App() {
 
       // Default tab based on role abstraction
       if (staff.role === "Support Agent") setActiveTab("queue");
-      else if (staff.role === "Technical Support Specialist (Senior CSR)") setActiveTab("tickets");
+      else if (staff.role === "Technical Support Specialist (Senior CSR)") setActiveTab("conversations");
       else setActiveTab("dashboard");
 
       showToast(`Authenticated as ${staff.role} — ${staff.name} (${staff.team})`);
@@ -467,7 +507,7 @@ export default function App() {
       setIsAuthenticated(true);
 
       if (staff.role === "Support Agent") setActiveTab("queue");
-      else if (staff.role === "Technical Support Specialist (Senior CSR)") setActiveTab("tickets");
+      else if (staff.role === "Technical Support Specialist (Senior CSR)") setActiveTab("conversations");
       else setActiveTab("dashboard");
 
       showToast(`Authenticated as ${staff.role} — ${staff.name} (${staff.team})`);
@@ -1045,7 +1085,8 @@ export default function App() {
       return ["dashboard", "pipeline", "analytics", "queue", "tickets", "approvals", "conversations", "kb", "audit", ...(ADMIN_DEV ? ["eval"] : [])].includes(tabName);
     }
     if (user.role === "Technical Support Specialist (Senior CSR)") {
-      return ["pipeline", "analytics", "queue", "tickets", "approvals", "conversations", "kb", "audit"].includes(tabName);
+      // Scoped view: Keep ONLY solved ticket history for their team and Analytics of team performance, remove everything else
+      return ["conversations", "analytics"].includes(tabName);
     }
     if (user.role === "Support Agent") {
       return ["copilot", "queue", "tickets"].includes(tabName);
@@ -1363,10 +1404,36 @@ export default function App() {
               </form>
 
               <div style={{ marginTop: "28px", paddingTop: "20px", borderTop: "1px solid var(--border-color)", textAlign: "center" }}>
-                <span style={{ fontSize: "0.9rem", color: "var(--text-subtle)", fontWeight: 600 }}>Quick Demo Entry:</span>
-                <button type="button" onClick={handlePortalDemoLogin} className="demo-login-btn">
-                  🚀 One-Click Launch Demo Account (Rahul Verma)
-                </button>
+                <span style={{ fontSize: "0.9rem", color: "var(--text-subtle)", fontWeight: 600 }}>Quick Demo Entry (Confidential Multi-Customer Sandbox):</span>
+                <div style={{ display: "flex", gap: "8px", justifyContent: "center", marginTop: "12px", flexWrap: "wrap" }}>
+                  {DEMO_CUSTOMERS.map((cust) => (
+                    <button
+                      key={cust.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedDemoCustomerId(cust.id);
+                        handlePortalDemoLogin(cust.id);
+                      }}
+                      className="demo-login-btn"
+                      style={{
+                        margin: 0,
+                        padding: "8px 14px",
+                        fontSize: "0.84rem",
+                        backgroundColor: selectedDemoCustomerId === cust.id ? "#2563eb" : "var(--card-bg, #f8fafc)",
+                        color: selectedDemoCustomerId === cust.id ? "#ffffff" : "var(--text-main)",
+                        border: "1px solid var(--border-color)",
+                        borderRadius: "6px",
+                        cursor: "pointer",
+                        fontWeight: 600
+                      }}
+                    >
+                      👤 {cust.name} ({cust.id})
+                    </button>
+                  ))}
+                </div>
+                <div style={{ marginTop: "10px", fontSize: "0.78rem", color: "var(--text-subtle)" }}>
+                  🔒 Each customer has strict chat confidentiality. Switching accounts verifies chat isolation.
+                </div>
                 <button
                   type="button"
                   className="table-action-btn"
@@ -1382,9 +1449,23 @@ export default function App() {
             <div className="portal-workspace">
               {/* PORTAL TOP NAVIGATION HEADER */}
               <div className="sub-navbar-header" style={{ marginBottom: "24px" }}>
-                <div className="sub-navbar-left">
+                <div className="sub-navbar-left" style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                   <span className="customer-select-label">👤 Welcome, {portalAuth.customer?.name} ({portalAuth.customer?.id})</span>
                   <span className="version-pill">Policy: {portalAuth.customer?.policy_number}</span>
+                  <span style={{
+                    fontSize: "0.75rem",
+                    padding: "3px 10px",
+                    borderRadius: "12px",
+                    backgroundColor: "#ecfdf5",
+                    color: "#047857",
+                    border: "1px solid #a7f3d0",
+                    fontWeight: 600,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px"
+                  }}>
+                    🔒 Confidential & Isolated Chat Session
+                  </span>
                 </div>
 
                 <div className="sub-navbar-tabs">
@@ -1399,15 +1480,12 @@ export default function App() {
                     className={`sub-nav-tab ${portalTab === "requests" ? "active" : ""}`}
                     onClick={() => setPortalTab("requests")}
                   >
-                    📋 My Requests ({portalRequests.length})
+                    📋 My Requests ({portalRequests.filter(r => !r.customer_id || r.customer_id === portalAuth.customer?.id).length})
                   </button>
 
                   <button
                     className="logout-btn"
-                    onClick={() => {
-                      setPortalAuth({ isAuthenticated: false, customer: null, token: null });
-                      setAppRealm("landing");
-                    }}
+                    onClick={handlePortalLogout}
                     style={{ marginLeft: "12px" }}
                   >
                     🚪 Exit Portal
@@ -1526,8 +1604,10 @@ export default function App() {
               {portalTab === "requests" && (
                 <div className="page-container" style={{ padding: 0 }}>
                   <div className="page-header" style={{ marginBottom: "20px" }}>
-                    <h2>My Support Requests Ledger ({portalRequests.length} Submitted)</h2>
-                    <p>Track live status of your inquiries and view human-approved answers with grounded policy handbook citations.</p>
+                    <h2>
+                      My Support Requests Ledger ({portalRequests.filter(req => !req.customer_id || req.customer_id === portalAuth.customer?.id).length} Submitted)
+                    </h2>
+                    <p>Track live status of your inquiries and view human-approved answers with grounded policy handbook citations. Chat confidentiality is strictly maintained.</p>
                   </div>
 
                   <div className="table-wrapper">
@@ -1543,29 +1623,40 @@ export default function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {portalRequests.map((req) => (
-                          <tr key={req.id}>
-                            <td className="mono font-bold">{req.id}</td>
-                            <td>
-                              <span className="font-bold">{req.original_query.substring(0, 60)}{req.original_query.length > 60 ? "..." : ""}</span>
-                            </td>
-                            <td><span className="channel-chip">{req.channel === "voice" ? "🎙️ Voice Intake" : "💬 Text"}</span></td>
-                            <td>
-                              <span className={`status-badge ${req.status}`}>
-                                {req.status === "answered" ? "✓ ANSWERED" : req.status === "awaiting_approval" ? "🛡️ AWAITING APPROVAL" : req.status.toUpperCase()}
-                              </span>
-                            </td>
-                            <td className="mono text-sm">{req.created_at}</td>
-                            <td>
-                              <button
-                                className="table-action-btn"
-                                onClick={() => setSelectedPortalRequest(req)}
-                              >
-                                View Answer & Thread ➔
-                              </button>
+                        {portalRequests.filter(req => !req.customer_id || req.customer_id === portalAuth.customer?.id).length === 0 ? (
+                          <tr>
+                            <td colSpan={6} style={{ textAlign: "center", padding: "36px", color: "var(--text-subtle)" }}>
+                              🔒 No support inquiries on file for your account ({portalAuth.customer?.name} - {portalAuth.customer?.id}).<br />
+                              Chat confidentiality is strictly active: other customers' inquiries and chats are completely hidden.
                             </td>
                           </tr>
-                        ))}
+                        ) : (
+                          portalRequests
+                            .filter(req => !req.customer_id || req.customer_id === portalAuth.customer?.id)
+                            .map((req) => (
+                              <tr key={req.id}>
+                                <td className="mono font-bold">{req.id}</td>
+                                <td>
+                                  <span className="font-bold">{req.original_query.substring(0, 60)}{req.original_query.length > 60 ? "..." : ""}</span>
+                                </td>
+                                <td><span className="channel-chip">{req.channel === "voice" ? "🎙️ Voice Intake" : "💬 Text"}</span></td>
+                                <td>
+                                  <span className={`status-badge ${req.status}`}>
+                                    {req.status === "answered" ? "✓ ANSWERED" : req.status === "awaiting_approval" ? "🛡️ AWAITING APPROVAL" : req.status.toUpperCase()}
+                                  </span>
+                                </td>
+                                <td className="mono text-sm">{req.created_at}</td>
+                                <td>
+                                  <button
+                                    className="table-action-btn"
+                                    onClick={() => setSelectedPortalRequest(req)}
+                                  >
+                                    View Answer & Thread ➔
+                                  </button>
+                                </td>
+                              </tr>
+                            ))
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -1807,8 +1898,12 @@ export default function App() {
                 onClick={() => setActiveTab("analytics")}
               >
                 <span className="nav-icon">📈</span>
-                <span className="nav-label">Analytics</span>
-                <span className="nav-pill hero">CSM</span>
+                <span className="nav-label">
+                  {user.role === "Technical Support Specialist (Senior CSR)" ? "Team Analytics" : "Analytics"}
+                </span>
+                <span className="nav-pill hero">
+                  {user.role === "Technical Support Specialist (Senior CSR)" ? (user.team || "Tier 2") : "CSM"}
+                </span>
               </button>
             )}
 
@@ -1868,8 +1963,12 @@ export default function App() {
                 onClick={() => setActiveTab("conversations")}
               >
                 <span className="nav-icon">📞</span>
-                <span className="nav-label">Call Ledger DB</span>
-                <span className="nav-pill restricted">Tier 1-2</span>
+                <span className="nav-label">
+                  {user.role === "Technical Support Specialist (Senior CSR)" ? "Team Solved Tickets" : "Call Ledger DB"}
+                </span>
+                <span className="nav-pill restricted">
+                  {user.role === "Technical Support Specialist (Senior CSR)" ? (user.team || "Tier 2") : "Tier 1-2"}
+                </span>
               </button>
             )}
 
@@ -2390,7 +2489,13 @@ export default function App() {
           {/* PAGE: ANALYTICS DASHBOARD */}
           {activeTab === "analytics" && (
             <div className="page-container" style={{ padding: "10px" }}>
-              <AnalyticsDashboard apiUrl={API_URL} token={user.token} />
+              <AnalyticsDashboard
+                apiUrl={API_URL}
+                token={user.token}
+                userRole={user.role}
+                userTeam={user.team}
+                userName={user.name}
+              />
             </div>
           )}
 
@@ -2681,12 +2786,54 @@ export default function App() {
             </div>
           )}
 
-          {/* PAGE 5: CENTRALIZED CALL DB LEDGER (Senior CSR & CSM Only) */}
+          {/* PAGE 5: CENTRALIZED CALL DB LEDGER / SENIOR CSR RESOLVED TICKETS */}
           {activeTab === "conversations" && (
             <div className="page-container">
               <div className="page-header">
-                <h2>Centralized Customer & Agent Call Ledger ({conversations.length} Records)</h2>
-                <p>Immutable database of all Tier 3 Support Agent customer call transcripts & AI copilot responses. Restricted to Senior CSR (Tier 2) and CSM (Tier 1).</p>
+                {user.role === "Technical Support Specialist (Senior CSR)" ? (
+                  <div>
+                    <h2>Team {user.team || "Alpha"} — Solved Tickets History ({
+                      conversations.filter(c => c.resolution_status === "Resolved" && (!user.team || c.team === user.team || (c.agent_name && c.agent_name.includes(user.team)))).length
+                    } Records)</h2>
+                    <p>Exclusive ticket resolution ledger for Level 3 members of {user.team} supervised by {user.name}. All cross-team records and unresolved items are restricted.</p>
+                  </div>
+                ) : (
+                  <div>
+                    <h2>Centralized Customer & Agent Call Ledger ({conversations.length} Records)</h2>
+                    <p>Immutable database of all Tier 3 Support Agent customer call transcripts & AI copilot responses. Restricted to Senior CSR (Tier 2) and CSM (Tier 1).</p>
+                  </div>
+                )}
+                {user.role === "Technical Support Specialist (Senior CSR)" && (
+                  <div style={{
+                    marginTop: "12px",
+                    padding: "10px 16px",
+                    borderRadius: "8px",
+                    backgroundColor: "rgba(30, 58, 138, 0.08)",
+                    border: "1px solid rgba(30, 58, 138, 0.2)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    fontSize: "0.84rem",
+                    color: "var(--text-main)"
+                  }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                      <span>🛡️</span>
+                      <span>
+                        <strong>{user.team} Supervision Scope:</strong> Showing tickets solved strictly by Level 3 specialists on your team ({user.team === "Team Bravo" ? "Rohan Gupta, Emily Stone, Arjun Mehta, Lisa Park" : "Sarah Jenkins, Anita Ray, David Chen, Priya Nair"}).
+                      </span>
+                    </div>
+                    <span style={{
+                      padding: "2px 8px",
+                      borderRadius: "12px",
+                      backgroundColor: "#10b981",
+                      color: "#ffffff",
+                      fontSize: "0.75rem",
+                      fontWeight: 700
+                    }}>
+                      ✓ Resolved Only
+                    </span>
+                  </div>
+                )}
               </div>
 
               {user.role === "Support Agent" ? (
@@ -2710,7 +2857,11 @@ export default function App() {
                         onChange={(e) => setConversationSearchQuery(e.target.value)}
                       />
                     </div>
-                    <span className="records-count-chip">{conversations.length} Call Records</span>
+                    <span className="records-count-chip">
+                      {user.role === "Technical Support Specialist (Senior CSR)"
+                        ? `${conversations.filter(c => c.resolution_status === "Resolved" && (!user.team || c.team === user.team || (c.agent_name && c.agent_name.includes(user.team)))).length} Solved Records`
+                        : `${conversations.length} Call Records`}
+                    </span>
                   </div>
 
                   <div className="table-wrapper">
@@ -2720,6 +2871,7 @@ export default function App() {
                           <th>Conv ID</th>
                           <th>Customer</th>
                           <th>Agent</th>
+                          <th>Team</th>
                           <th>Channel</th>
                           <th>Sentiment</th>
                           <th>Resolution</th>
@@ -2730,6 +2882,11 @@ export default function App() {
                       <tbody>
                         {conversations
                           .filter((conv) => {
+                            if (user.role === "Technical Support Specialist (Senior CSR)") {
+                              const isResolved = conv.resolution_status === "Resolved";
+                              const isMyTeam = !user.team || conv.team === user.team || (conv.agent_name && conv.agent_name.includes(user.team));
+                              if (!isResolved || !isMyTeam) return false;
+                            }
                             if (!conversationSearchQuery) return true;
                             const q = conversationSearchQuery.toLowerCase();
                             return (
@@ -2754,13 +2911,30 @@ export default function App() {
                                   <span className="sub-text">{conv.agent_id}</span>
                                 </div>
                               </td>
+                              <td>
+                                <span className="channel-chip" style={{
+                                  backgroundColor: (conv.team === "Team Bravo" ? "#eff6ff" : "#f0fdf4"),
+                                  color: (conv.team === "Team Bravo" ? "#1e40af" : "#166534"),
+                                  borderColor: (conv.team === "Team Bravo" ? "#bfdbfe" : "#bbf7d0"),
+                                  fontWeight: 600
+                                }}>
+                                  {conv.team || "Team Alpha"}
+                                </span>
+                              </td>
                               <td><span className="channel-chip">{conv.channel}</span></td>
                               <td>
                                 <span className={`sentiment-badge sentiment-${conv.caller_sentiment}`}>
                                   {conv.caller_sentiment === "frustrated" ? "😤" : conv.caller_sentiment === "anxious" ? "😟" : "😐"} {conv.caller_sentiment}
                                 </span>
                               </td>
-                              <td><span className="status-pill active">{conv.resolution_status}</span></td>
+                              <td>
+                                <span className={`status-pill ${conv.resolution_status === "Resolved" ? "active" : ""}`} style={{
+                                  backgroundColor: conv.resolution_status === "Resolved" ? "var(--green-bg, #dcfce7)" : "var(--yellow-bg, #fef3c7)",
+                                  color: conv.resolution_status === "Resolved" ? "var(--semantic-green, #15803d)" : "var(--semantic-yellow, #b45309)"
+                                }}>
+                                  {conv.resolution_status === "Resolved" ? "✓ Resolved" : conv.resolution_status}
+                                </span>
+                              </td>
                               <td className="mono text-sm">{conv.timestamp}</td>
                               <td>
                                 <button

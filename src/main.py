@@ -4,7 +4,7 @@ import logging
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 from pydantic import BaseModel
-from fastapi import FastAPI, HTTPException, Depends, Query, Request
+from fastapi import FastAPI, HTTPException, Depends, Query, Request, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 import json
@@ -299,12 +299,18 @@ def customer_login(req: CustomerLoginRequest, db=Depends(get_db)):
     }
 
 # 3. Read-Only Demo Customer Showcase Login Path
+class CustomerDemoLoginInput(BaseModel):
+    customer_id: Optional[str] = "CRM-101"
+
 @app.post("/api/portal/auth/demo-login")
-async def demo_customer_login(db=Depends(get_db)):
-    """Showcase Read-Only Demo Customer Login Path for CRM-101 (Rahul Verma)"""
-    customer = db.query(CustomerModel).filter(CustomerModel.id == "CRM-101").first()
+async def demo_customer_login(body: Optional[CustomerDemoLoginInput] = None, db=Depends(get_db)):
+    """Showcase Demo Customer Login Path supporting isolated customer logins for CRM-101, CRM-102, CRM-103, etc."""
+    target_id = (body.customer_id if body and body.customer_id else "CRM-101").strip()
+    customer = db.query(CustomerModel).filter(CustomerModel.id == target_id).first()
     if not customer:
-        raise HTTPException(status_code=404, detail="Demo customer CRM-101 not found.")
+        customer = db.query(CustomerModel).filter(CustomerModel.id == "CRM-101").first()
+    if not customer:
+        raise HTTPException(status_code=404, detail=f"Customer {target_id} not found.")
 
     token = create_access_token({
         "sub": customer.id,
@@ -342,7 +348,8 @@ async def get_customer_requests(
 ):
     """
     Returns list of support requests submitted by the authenticated customer only.
-    Strict Role Isolation: Enforces customer_id == current_customer.id.
+    Confidentiality Guarantee: Strictly enforces customer_id == current_customer.id.
+    One customer can never see or access another customer's requests or chat history.
     """
     requests = db.query(SupportRequestModel).filter(
         SupportRequestModel.customer_id == current_customer.id
@@ -379,6 +386,54 @@ async def get_customer_requests(
         })
 
     return result
+
+@app.get("/api/portal/requests/{request_id}")
+async def get_single_customer_request(
+    request_id: str,
+    current_customer: CustomerModel = Depends(get_current_customer),
+    db=Depends(get_db)
+):
+    """
+    Retrieves a single support request thread with strict customer confidentiality verification.
+    Raises 403 Forbidden if the request belongs to another customer.
+    """
+    req = db.query(SupportRequestModel).filter(SupportRequestModel.id == request_id).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Support request not found.")
+
+    if req.customer_id != current_customer.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Confidentiality Violation: Access denied. This inquiry belongs to another customer account."
+        )
+
+    msgs = db.query(RequestMessageModel).filter(
+        RequestMessageModel.request_id == req.id
+    ).order_by(RequestMessageModel.created_at.asc()).all()
+
+    return {
+        "id": req.id,
+        "customer_id": req.customer_id,
+        "customer_name": current_customer.name,
+        "policy_number": current_customer.policy_number,
+        "channel": req.channel,
+        "original_query": req.original_query,
+        "redacted_query": req.redacted_query,
+        "status": req.status,
+        "assigned_agent_id": req.assigned_agent_id,
+        "created_at": req.created_at,
+        "updated_at": req.updated_at,
+        "messages": [
+            {
+                "id": m.id,
+                "sender_role": m.sender_role,
+                "body": m.body,
+                "citations": m.citations,
+                "created_at": m.created_at
+            }
+            for m in msgs
+        ]
+    }
 
 @app.post("/api/portal/requests")
 async def create_support_request(
@@ -562,13 +617,35 @@ async def stream_staff_requests():
     )
 
 @app.get("/api/portal/requests/stream")
-async def stream_customer_requests(customer_id: str = Query(...)):
+async def stream_customer_requests(
+    customer_id: str = Query(...),
+    token: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None)
+):
     """
     Server-Sent Events (SSE) stream for Customer Portal.
     Pushes real-time updates when staff approves an answer for customer's request.
+    Confidentiality Check: Validates that token belongs to customer_id if provided.
     """
     if not customer_id:
         raise HTTPException(status_code=400, detail="customer_id query param required.")
+
+    auth_token = token
+    if not auth_token and isinstance(authorization, str) and authorization.startswith("Bearer "):
+        auth_token = authorization.replace("Bearer ", "").strip()
+    if auth_token:
+        try:
+            payload = decode_access_token(auth_token)
+            token_sub = payload.get("sub") or payload.get("customer_id")
+            if payload.get("realm") == "customer" and token_sub and token_sub != customer_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Confidentiality Violation: Cannot listen to another customer's event stream."
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
 
     q = sse_broadcaster.subscribe_customer(customer_id)
 
@@ -1148,22 +1225,56 @@ async def get_audit_logs(db=Depends(get_db)):
 async def get_conversations(
     user_role: Optional[str] = Query("Customer Service Manager (CSM)"),
     customer_id: Optional[str] = Query(None),
+    team: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
     db=Depends(get_db)
 ):
     """
     Centralized DB ledger storing all customer-tier 3 agent call/conversation transcripts.
-    RBAC Restriction: Exclusive to 'Technical Support Specialist (Senior CSR)' (Tier 2) and 'Customer Service Manager (CSM)' (Tier 1).
-    Support Agents (Tier 3) receive 403 Forbidden.
+    RBAC Restriction:
+    - Tier 2 (Technical Support Specialist / Senior CSR): Strictly scoped to resolved tickets
+      solved by Level 3 members of their team only (e.g. Team Alpha or Team Bravo).
+    - Tier 1 (Customer Service Manager / CSM): Centralized access to all team records.
+    - Tier 3 (Support Agents): 403 Forbidden.
     """
-    if user_role not in ["Technical Support Specialist (Senior CSR)", "Customer Service Manager (CSM)", "Admin"]:
+    effective_role = user_role
+    effective_team = team
+
+    # Extract staff identity from bearer token if provided
+    if isinstance(authorization, str) and authorization.startswith("Bearer "):
+        token_str = authorization.replace("Bearer ", "").strip()
+        try:
+            payload = decode_access_token(token_str)
+            if payload and payload.get("realm") == "staff":
+                effective_role = payload.get("role", effective_role)
+                effective_team = payload.get("team", effective_team)
+        except Exception:
+            pass
+
+    if effective_role not in ["Technical Support Specialist (Senior CSR)", "Customer Service Manager (CSM)", "Admin"]:
         raise HTTPException(
             status_code=403,
-            detail=f"RBAC Access Denied: Centralized Call Ledger is restricted to Technical Support Specialists (Senior CSR) and Customer Service Managers (CSM). Support Agents cannot access this database. Your current role is '{user_role}'."
+            detail=f"RBAC Access Denied: Centralized Call Ledger is restricted to Technical Support Specialists (Senior CSR) and Customer Service Managers (CSM). Support Agents cannot access this database. Your current role is '{effective_role}'."
         )
 
     query_builder = db.query(CustomerConversationModel)
     if customer_id:
         query_builder = query_builder.filter(CustomerConversationModel.customer_id == customer_id)
+
+    # Strict RBAC view scoping for Tier 2 Senior CSR
+    if effective_role == "Technical Support Specialist (Senior CSR)":
+        target_team = effective_team or team or "Team Alpha"
+        query_builder = query_builder.filter(
+            CustomerConversationModel.resolution_status == "Resolved",
+            CustomerConversationModel.team == target_team
+        )
+    else:
+        # Tier 1 CSM: full view with optional filters
+        if team:
+            query_builder = query_builder.filter(CustomerConversationModel.team == team)
+        if status:
+            query_builder = query_builder.filter(CustomerConversationModel.resolution_status == status)
 
     convs = query_builder.order_by(CustomerConversationModel.timestamp.desc()).limit(100).all()
     return [
@@ -1173,6 +1284,7 @@ async def get_conversations(
             "customer_name": c.customer_name,
             "agent_id": c.agent_id,
             "agent_name": c.agent_name,
+            "team": c.team or ("Team Alpha" if "Alpha" in (c.agent_name or "") else "Team Bravo"),
             "channel": c.channel,
             "caller_sentiment": c.caller_sentiment,
             "transcript": c.transcript,
@@ -1434,12 +1546,26 @@ def get_claims_manager_analytics(
     team: Optional[str] = Query(None),
     policy_type: Optional[str] = Query(None),
     risk_tier: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
     db=Depends(get_db)
 ):
     """
     SQL Aggregated Analytics Endpoint returning exactly the shape specified in Phase 7
     for Recharts visualization components.
+    Tier 2 Senior CSR view auto-scoped to team performance of their specific team.
     """
+    effective_team = team
+    is_senior_csr = False
+    if isinstance(authorization, str) and authorization.startswith("Bearer "):
+        token_str = authorization.replace("Bearer ", "").strip()
+        try:
+            payload = decode_access_token(token_str)
+            if payload and payload.get("realm") == "staff":
+                if payload.get("role") == "Technical Support Specialist (Senior CSR)":
+                    is_senior_csr = True
+                    effective_team = payload.get("team") or effective_team
+        except Exception:
+            pass
     all_claims = db.query(ClaimModel).all()
     all_approvals = db.query(ApprovalQueueModel).all()
     all_customers = db.query(CustomerModel).all()
@@ -1525,8 +1651,8 @@ def get_claims_manager_analytics(
         {"agent": "Arjun Mehta", "team": "Team Bravo", "handled": 29, "aht_min": 13.1, "escalation_rate": 8.0},
         {"agent": "Lisa Park", "team": "Team Bravo", "handled": 33, "aht_min": 10.8, "escalation_rate": 4.9}
     ]
-    if team:
-        team_performance = [t for t in team_performance if t["team"] == team]
+    if effective_team:
+        team_performance = [t for t in team_performance if t["team"] == effective_team]
 
     # 7. AI Confidence Distribution
     ai_confidence_dist = [

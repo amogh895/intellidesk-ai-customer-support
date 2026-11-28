@@ -203,8 +203,9 @@ def seed_database():
             id="CONV-1001",
             customer_id="CRM-101",
             customer_name="Rahul Verma",
-            agent_id="AGT-301",
-            agent_name="Support Agent (Tier 3)",
+            agent_id="STAFF-004",
+            agent_name="Sarah Jenkins (Team Alpha)",
+            team="Team Alpha",
             channel="Voice Intake (STT)",
             caller_sentiment="neutral",
             transcript="Hello, I had a minor parking scrape last night. What is the deductible for my policy?",
@@ -216,14 +217,26 @@ def seed_database():
             id="CONV-1002",
             customer_id="CRM-103",
             customer_name="Amit Patel",
-            agent_id="AGT-304",
-            agent_name="Support Agent (Tier 3)",
+            agent_id="STAFF-008",
+            agent_name="Rohan Gupta (Team Bravo)",
+            team="Team Bravo",
             channel="Voice Intake (STT)",
             caller_sentiment="anxious",
             transcript="I need an update on my commercial fleet collision claim status.",
             ai_copilot_response="Your claim CLM-9104 is currently under review by Claims Management for high payout authorization.",
             resolution_status="Escalated to Manager"
         ))
+
+        TIER3_AGENTS = [
+            ("STAFF-004", "Sarah Jenkins", "Team Alpha"),
+            ("STAFF-005", "Anita Ray", "Team Alpha"),
+            ("STAFF-006", "David Chen", "Team Alpha"),
+            ("STAFF-007", "Priya Nair", "Team Alpha"),
+            ("STAFF-008", "Rohan Gupta", "Team Bravo"),
+            ("STAFF-009", "Emily Stone", "Team Bravo"),
+            ("STAFF-010", "Arjun Mehta", "Team Bravo"),
+            ("STAFF-011", "Lisa Park", "Team Bravo"),
+        ]
 
         # Generate 198 unique customer records and conversation transcripts (CRM-104 to CRM-301)
         for i in range(104, 302):
@@ -262,17 +275,19 @@ def seed_database():
             # Generate centralized conversation record
             if random.random() > 0.3:
                 conv_trans, conv_resp = random.choice(CONVERSATION_TRANSCRIPTS)
+                ag_id, ag_name, ag_team = TIER3_AGENTS[i % len(TIER3_AGENTS)]
                 conv = CustomerConversationModel(
                     id=f"CONV-{1000 + i}",
                     customer_id=c_id,
                     customer_name=cust.name,
-                    agent_id=f"AGT-{300 + (i % 10)}",
-                    agent_name=f"Support Agent {300 + (i % 10)} (Tier 3)",
+                    agent_id=ag_id,
+                    agent_name=f"{ag_name} ({ag_team})",
+                    team=ag_team,
                     channel=random.choice(["Voice Intake (STT)", "Text Copilot Chat"]),
                     caller_sentiment=random.choice(["neutral", "anxious", "frustrated"]),
                     transcript=conv_trans,
                     ai_copilot_response=conv_resp,
-                    resolution_status=random.choice(["Resolved", "Escalated to Supervisor", "Pending Action"])
+                    resolution_status=random.choice(["Resolved", "Resolved", "Escalated to Supervisor", "Pending Action"])
                 )
                 db.add(conv)
 

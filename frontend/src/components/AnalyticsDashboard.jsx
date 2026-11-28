@@ -17,14 +17,17 @@ const formatNumber = (val) => {
   return new Intl.NumberFormat('en-IN').format(val || 0);
 };
 
-export default function AnalyticsDashboard({ apiUrl, token }) {
+export default function AnalyticsDashboard({ apiUrl, token, userRole, userTeam, userName }) {
+  const isSeniorCSR = userRole === "Technical Support Specialist (Senior CSR)";
+  const effectiveUserTeam = userTeam || "Team Alpha";
+
   const [data, setData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
 
   // Filter states
   const [timeRange, setTimeRange] = useState('30d');
-  const [selectedTeam, setSelectedTeam] = useState('all');
+  const [selectedTeam, setSelectedTeam] = useState(() => isSeniorCSR ? effectiveUserTeam : 'all');
   const [selectedPolicyType, setSelectedPolicyType] = useState('all');
   const [selectedRiskTier, setSelectedRiskTier] = useState('all');
   const [selectedStageFilter, setSelectedStageFilter] = useState(null);
@@ -36,9 +39,10 @@ export default function AnalyticsDashboard({ apiUrl, token }) {
     try {
       const params = new URLSearchParams();
       if (timeRange) params.append('time_range', timeRange);
-      if (selectedTeam !== 'all') params.append('team', selectedTeam);
-      if (selectedPolicyType !== 'all') params.append('policy_type', selectedPolicyType);
-      if (selectedRiskTier !== 'all') params.append('risk_tier', selectedRiskTier);
+      const teamParam = isSeniorCSR ? effectiveUserTeam : (selectedTeam !== 'all' ? selectedTeam : '');
+      if (teamParam) params.append('team', teamParam);
+      if (!isSeniorCSR && selectedPolicyType !== 'all') params.append('policy_type', selectedPolicyType);
+      if (!isSeniorCSR && selectedRiskTier !== 'all') params.append('risk_tier', selectedRiskTier);
 
       const res = await fetch(`${apiUrl}/analytics/claims-manager?${params.toString()}`, {
         headers: {
@@ -169,7 +173,16 @@ export default function AnalyticsDashboard({ apiUrl, token }) {
   const trend = data?.trend || [];
   const exposure = data?.exposure || [];
   const aging = data?.approval_aging || [];
-  const teamPerf = data?.team_performance || [];
+  const allTeamPerf = data?.team_performance || [];
+  const teamPerf = isSeniorCSR
+    ? allTeamPerf.filter(a => a.team === effectiveUserTeam)
+    : allTeamPerf;
+
+  const teamTotalHandled = teamPerf.reduce((sum, a) => sum + (a.handled || 0), 0);
+  const teamAvgAht = teamPerf.length ? (teamPerf.reduce((sum, a) => sum + (a.aht_min || 0), 0) / teamPerf.length).toFixed(1) : "10.5";
+  const teamAvgEsc = teamPerf.length ? (teamPerf.reduce((sum, a) => sum + (a.escalation_rate || 0), 0) / teamPerf.length).toFixed(1) : "4.8";
+  const teamAgentsCount = teamPerf.length;
+
   const confidence = data?.ai_confidence || data?.ai_confidence_dist || [];
   const sentiment = data?.sentiment_trend || [];
   const matrix = data?.heatmap_matrix || [];
@@ -198,7 +211,7 @@ export default function AnalyticsDashboard({ apiUrl, token }) {
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <h2 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)' }}>
-              Claims Executive Intelligence
+              {isSeniorCSR ? `Team Performance Analytics — ${effectiveUserTeam}` : 'Claims Executive Intelligence'}
             </h2>
             <span style={{
               fontSize: '0.75rem',
@@ -211,15 +224,42 @@ export default function AnalyticsDashboard({ apiUrl, token }) {
               alignItems: 'center',
               gap: '4px'
             }}>
-              <Sparkles width={13} height={13} /> Live Aggregations
+              {isSeniorCSR ? (
+                <>
+                  <Users width={13} height={13} /> {effectiveUserTeam} Level 2 Scope
+                </>
+              ) : (
+                <>
+                  <Sparkles width={13} height={13} /> Live Aggregations
+                </>
+              )}
             </span>
           </div>
           <p style={{ margin: '4px 0 0', fontSize: '0.85rem', color: 'var(--text-muted, #475569)' }}>
-            Real-time multi-dimensional claims operations, exposure monitoring, and agent copilot governance.
+            {isSeniorCSR
+              ? `Supervised by Senior CSR ${userName || "Lead"} • Real-time performance, workload distribution, and resolution metrics for Tier 3 agents on ${effectiveUserTeam}.`
+              : 'Real-time multi-dimensional claims operations, exposure monitoring, and agent copilot governance.'}
           </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+          {isSeniorCSR && (
+            <span style={{
+              padding: '7px 14px',
+              borderRadius: '8px',
+              border: '1px solid var(--border-color, #cbd5e1)',
+              backgroundColor: 'var(--bg-subtle, #f1f5f9)',
+              color: 'var(--primary-brand, #1e3a8a)',
+              fontSize: '0.85rem',
+              fontWeight: 700,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px'
+            }}>
+              🛡️ {effectiveUserTeam}
+            </span>
+          )}
+
           {/* Time Range Selector */}
           <select
             value={timeRange}
@@ -240,49 +280,75 @@ export default function AnalyticsDashboard({ apiUrl, token }) {
             <option value="90d">Last 90 Days</option>
           </select>
 
-          {/* Policy Type Filter */}
-          <select
-            value={selectedPolicyType}
-            onChange={(e) => setSelectedPolicyType(e.target.value)}
-            style={{
-              padding: '8px 12px',
-              borderRadius: '8px',
-              border: '1px solid var(--border-color, #cbd5e1)',
-              backgroundColor: 'var(--bg-surface, #ffffff)',
-              color: 'var(--text-main, #0f172a)',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              cursor: 'pointer'
-            }}
-          >
-            <option value="all">All Policy Types</option>
-            <option value="Comprehensive Private Car Policy">Comprehensive Private Car</option>
-            <option value="Third Party + Theft Coverage">Third Party + Theft</option>
-            <option value="Commercial Fleet Vehicle Policy">Commercial Fleet</option>
-            <option value="Health Individual">Health Individual</option>
-            <option value="Term Life">Term Life</option>
-          </select>
+          {/* Team Filter for CSM */}
+          {!isSeniorCSR && (
+            <select
+              value={selectedTeam}
+              onChange={(e) => setSelectedTeam(e.target.value)}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                backgroundColor: 'var(--bg-surface, #ffffff)',
+                color: 'var(--text-main, #0f172a)',
+                fontSize: '0.85rem',
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+            >
+              <option value="all">All Teams</option>
+              <option value="Team Alpha">Team Alpha</option>
+              <option value="Team Bravo">Team Bravo</option>
+            </select>
+          )}
 
-          {/* Risk Tier Filter */}
-          <select
-            value={selectedRiskTier}
-            onChange={(e) => setSelectedRiskTier(e.target.value)}
-            style={{
-              padding: '8px 12px',
-              borderRadius: '8px',
-              border: '1px solid var(--border-color, #cbd5e1)',
-              backgroundColor: 'var(--bg-surface, #ffffff)',
-              color: 'var(--text-main, #0f172a)',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              cursor: 'pointer'
-            }}
-          >
-            <option value="all">All Risk Tiers</option>
-            <option value="Low">Low Risk</option>
-            <option value="Medium">Medium Risk</option>
-            <option value="High">High Risk</option>
-          </select>
+          {/* Policy Type Filter for CSM */}
+          {!isSeniorCSR && (
+            <select
+              value={selectedPolicyType}
+              onChange={(e) => setSelectedPolicyType(e.target.value)}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                backgroundColor: 'var(--bg-surface, #ffffff)',
+                color: 'var(--text-main, #0f172a)',
+                fontSize: '0.85rem',
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+            >
+              <option value="all">All Policy Types</option>
+              <option value="Comprehensive Private Car Policy">Comprehensive Private Car</option>
+              <option value="Third Party + Theft Coverage">Third Party + Theft</option>
+              <option value="Commercial Fleet Vehicle Policy">Commercial Fleet</option>
+              <option value="Health Individual">Health Individual</option>
+              <option value="Term Life">Term Life</option>
+            </select>
+          )}
+
+          {/* Risk Tier Filter for CSM */}
+          {!isSeniorCSR && (
+            <select
+              value={selectedRiskTier}
+              onChange={(e) => setSelectedRiskTier(e.target.value)}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                backgroundColor: 'var(--bg-surface, #ffffff)',
+                color: 'var(--text-main, #0f172a)',
+                fontSize: '0.85rem',
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+            >
+              <option value="all">All Risk Tiers</option>
+              <option value="Low">Low Risk</option>
+              <option value="Medium">Medium Risk</option>
+              <option value="High">High Risk</option>
+            </select>
+          )}
 
           {/* Refresh Button */}
           <button
@@ -325,301 +391,369 @@ export default function AnalyticsDashboard({ apiUrl, token }) {
         </div>
       </div>
 
-      {/* 1. KPI STRIP (6 Metrics) */}
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-        gap: '14px'
-      }}>
-        
-        {/* Open Claims */}
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Open Claims</span>
-            <Layers width={16} height={16} style={{ color: '#3b82f6' }} />
-          </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px' }}>
-            {formatNumber(kpis.open_claims)}
-          </div>
-          <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--semantic-green, #047857)', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '3px' }}>
-            <ArrowDownRight width={12} height={12} /> Active in pipeline
-          </div>
-        </div>
-
-        {/* Pending Exposure */}
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Pending Exposure</span>
-            <TrendingUp width={16} height={16} style={{ color: '#8b5cf6' }} />
-          </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {formatINR(kpis.pending_payout_inr)}
-          </div>
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-subtle, #64748b)', marginTop: '4px' }}>
-            L1: {formatINR(l1Exposure)} • L2: {formatINR(l2Exposure)}
-          </div>
-        </div>
-
-        {/* SLA Breaches */}
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>SLA Breaches</span>
-            <AlertCircle width={16} height={16} style={{ color: '#ef4444' }} />
-          </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--semantic-red, #b91c1c)', marginTop: '8px' }}>
-            {formatNumber(kpis.sla_breaches)}
-          </div>
-          <div style={{ fontSize: '0.75rem', fontWeight: 600, color: '#ef4444', marginTop: '4px' }}>
-            Target: 0 breaches
-          </div>
-        </div>
-
-        {/* Avg Settlement Hours */}
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Avg Settlement</span>
-            <Clock width={16} height={16} style={{ color: '#3b82f6' }} />
-          </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px' }}>
-            {kpis.avg_settlement_hours || 18.5}h
-          </div>
-          <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--semantic-green, #047857)', marginTop: '4px' }}>
-            -2.4h vs 30d avg
-          </div>
-        </div>
-
-        {/* Groundedness */}
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Groundedness</span>
-            <ShieldCheck width={16} height={16} style={{ color: '#10b981' }} />
-          </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--semantic-green, #047857)', marginTop: '8px' }}>
-            {kpis.groundedness_rate || 94.8}%
-          </div>
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-subtle, #64748b)', marginTop: '4px' }}>
-            Target &ge; 95.0%
-          </div>
-        </div>
-
-        {/* First Contact Resolution */}
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>FCR Rate</span>
-            <CheckCircle2 width={16} height={16} style={{ color: '#10b981' }} />
-          </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px' }}>
-            {kpis.fcr_rate || 81.2}%
-          </div>
-          <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--semantic-green, #047857)', marginTop: '4px' }}>
-            +1.8% vs last week
-          </div>
-        </div>
-
-      </div>
-
-      {/* 2 & 3: PIPELINE FUNNEL & VOLUME/VALUE TREND */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '18px' }}>
-        
-        {/* Visual 2: Claims Pipeline Funnel */}
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-            <div>
-              <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
-                Claims Pipeline Distribution
-              </h3>
-              <p style={{ margin: '3px 0 0', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
-                Active claims segmented by operational lifecycle
-              </p>
+      {/* 1. KPI STRIP */}
+      {isSeniorCSR ? (
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+          gap: '14px'
+        }}>
+          {/* Team Handled Calls */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Team Resolved Calls</span>
+              <Layers width={16} height={16} style={{ color: '#3b82f6' }} />
             </div>
-            <BarChart3 width={16} height={16} style={{ color: 'var(--text-subtle, #64748b)' }} />
+            <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px' }}>
+              {formatNumber(teamTotalHandled)}
+            </div>
+            <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--semantic-green, #047857)', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '3px' }}>
+              <CheckCircle2 width={12} height={12} /> {effectiveUserTeam} Specialists
+            </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {pipeline.map((stage) => {
-              const pct = Math.round((stage.count / maxPipelineCount) * 100);
-              const isSelected = selectedStageFilter === stage.stage;
-              const barColor =
-                stage.stage === 'Settled' ? '#10b981' :
-                stage.stage === 'Rejected' ? '#ef4444' :
-                stage.stage === 'Awaiting Approval' ? '#8b5cf6' :
-                stage.stage === 'Under Review' ? '#f59e0b' : '#3b82f6';
+          {/* Team Avg Handle Time */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Team Avg Handle Time</span>
+              <Clock width={16} height={16} style={{ color: '#3b82f6' }} />
+            </div>
+            <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px' }}>
+              {teamAvgAht}m
+            </div>
+            <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--semantic-green, #047857)', marginTop: '4px' }}>
+              Target: &le; 12.0m (Healthy)
+            </div>
+          </div>
 
-              return (
-                <div
-                  key={stage.stage}
-                  onClick={() => setSelectedStageFilter(isSelected ? null : stage.stage)}
-                  style={{
-                    padding: '8px 10px',
-                    borderRadius: '8px',
-                    cursor: 'pointer',
-                    backgroundColor: isSelected ? 'var(--primary-light, #eff6ff)' : 'transparent',
-                    border: isSelected ? '1px solid var(--primary-brand, #1e3a8a)' : '1px solid transparent',
-                    transition: 'all 0.15s ease'
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', marginBottom: '4px' }}>
-                    <span style={{ fontWeight: 600, color: 'var(--text-main, #0f172a)' }}>{stage.stage}</span>
-                    <span style={{ color: 'var(--text-muted, #475569)' }}>
-                      <strong>{stage.count}</strong> claims • <span style={{ fontFamily: 'monospace' }}>{formatINR(stage.value_inr)}</span>
+          {/* Team Escalation Rate */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Team Escalation Rate</span>
+              <TrendingUp width={16} height={16} style={{ color: '#8b5cf6' }} />
+            </div>
+            <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--primary-brand, #1e3a8a)', marginTop: '8px' }}>
+              {teamAvgEsc}%
+            </div>
+            <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--semantic-green, #047857)', marginTop: '4px' }}>
+              Well below 10% threshold
+            </div>
+          </div>
+
+          {/* Supervised Level 3 Agents */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Supervised Tier 3 Agents</span>
+              <Users width={16} height={16} style={{ color: '#10b981' }} />
+            </div>
+            <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px' }}>
+              {teamAgentsCount} Active
+            </div>
+            <div style={{ fontSize: '0.75rem', color: 'var(--text-subtle, #64748b)', marginTop: '4px' }}>
+              {effectiveUserTeam === "Team Bravo" ? "Rohan, Emily, Arjun, Lisa" : "Sarah, Anita, David, Priya"}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+          gap: '14px'
+        }}>
+          
+          {/* Open Claims */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Open Claims</span>
+              <Layers width={16} height={16} style={{ color: '#3b82f6' }} />
+            </div>
+            <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px' }}>
+              {formatNumber(kpis.open_claims)}
+            </div>
+            <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--semantic-green, #047857)', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '3px' }}>
+              <ArrowDownRight width={12} height={12} /> Active in pipeline
+            </div>
+          </div>
+
+          {/* Pending Exposure */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Pending Exposure</span>
+              <TrendingUp width={16} height={16} style={{ color: '#8b5cf6' }} />
+            </div>
+            <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {formatINR(kpis.pending_payout_inr)}
+            </div>
+            <div style={{ fontSize: '0.75rem', color: 'var(--text-subtle, #64748b)', marginTop: '4px' }}>
+              L1: {formatINR(l1Exposure)} • L2: {formatINR(l2Exposure)}
+            </div>
+          </div>
+
+          {/* SLA Breaches */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>SLA Breaches</span>
+              <AlertCircle width={16} height={16} style={{ color: '#ef4444' }} />
+            </div>
+            <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--semantic-red, #b91c1c)', marginTop: '8px' }}>
+              {formatNumber(kpis.sla_breaches)}
+            </div>
+            <div style={{ fontSize: '0.75rem', fontWeight: 600, color: '#ef4444', marginTop: '4px' }}>
+              Target: 0 breaches
+            </div>
+          </div>
+
+          {/* Avg Settlement Hours */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Avg Settlement</span>
+              <Clock width={16} height={16} style={{ color: '#3b82f6' }} />
+            </div>
+            <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px' }}>
+              {kpis.avg_settlement_hours || 18.5}h
+            </div>
+            <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--semantic-green, #047857)', marginTop: '4px' }}>
+              -2.4h vs 30d avg
+            </div>
+          </div>
+
+          {/* Groundedness */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Groundedness</span>
+              <ShieldCheck width={16} height={16} style={{ color: '#10b981' }} />
+            </div>
+            <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--semantic-green, #047857)', marginTop: '8px' }}>
+              {kpis.groundedness_rate || 94.8}%
+            </div>
+            <div style={{ fontSize: '0.75rem', color: 'var(--text-subtle, #64748b)', marginTop: '4px' }}>
+              Target &ge; 95.0%
+            </div>
+          </div>
+
+          {/* First Contact Resolution */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>FCR Rate</span>
+              <CheckCircle2 width={16} height={16} style={{ color: '#10b981' }} />
+            </div>
+            <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px' }}>
+              {kpis.fcr_rate || 81.2}%
+            </div>
+            <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--semantic-green, #047857)', marginTop: '4px' }}>
+              +1.8% vs last week
+            </div>
+          </div>
+
+        </div>
+      )}
+
+      {/* 2 & 3: PIPELINE FUNNEL & VOLUME/VALUE TREND (CSM Only) */}
+      {!isSeniorCSR && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '18px' }}>
+          
+          {/* Visual 2: Claims Pipeline Funnel */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
+                  Claims Pipeline Distribution
+                </h3>
+                <p style={{ margin: '3px 0 0', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
+                  Active claims segmented by operational lifecycle
+                </p>
+              </div>
+              <BarChart3 width={16} height={16} style={{ color: 'var(--text-subtle, #64748b)' }} />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {pipeline.map((stage) => {
+                const pct = Math.round((stage.count / maxPipelineCount) * 100);
+                const isSelected = selectedStageFilter === stage.stage;
+                const barColor =
+                  stage.stage === 'Settled' ? '#10b981' :
+                  stage.stage === 'Rejected' ? '#ef4444' :
+                  stage.stage === 'Awaiting Approval' ? '#8b5cf6' :
+                  stage.stage === 'Under Review' ? '#f59e0b' : '#3b82f6';
+
+                return (
+                  <div
+                    key={stage.stage}
+                    onClick={() => setSelectedStageFilter(isSelected ? null : stage.stage)}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      cursor: 'pointer',
+                      backgroundColor: isSelected ? 'var(--primary-light, #eff6ff)' : 'transparent',
+                      border: isSelected ? '1px solid var(--primary-brand, #1e3a8a)' : '1px solid transparent',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', marginBottom: '4px' }}>
+                      <span style={{ fontWeight: 600, color: 'var(--text-main, #0f172a)' }}>{stage.stage}</span>
+                      <span style={{ color: 'var(--text-muted, #475569)' }}>
+                        <strong>{stage.count}</strong> claims • <span style={{ fontFamily: 'monospace' }}>{formatINR(stage.value_inr)}</span>
+                      </span>
+                    </div>
+                    <div style={{ width: '100%', height: '8px', backgroundColor: 'var(--bg-subtle, #f1f5f9)', borderRadius: '4px', overflow: 'hidden' }}>
+                      <div style={{ height: '100%', width: `${Math.max(pct, 4)}%`, backgroundColor: barColor, borderRadius: '4px', transition: 'width 0.4s ease' }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Visual 3: Claims Volume & Value Trend */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
+                  Claims Velocity & Payout Volume (7-Day Trend)
+                </h3>
+                <p style={{ margin: '3px 0 0', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
+                  Daily claim inflow count and approved payout volume
+                </p>
+              </div>
+              <TrendingUp width={16} height={16} style={{ color: 'var(--text-subtle, #64748b)' }} />
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px', height: '180px', paddingTop: '20px' }}>
+              {trend.map((t, idx) => {
+                const maxVal = Math.max(...trend.map(item => item.claims), 10);
+                const barHeightPct = Math.round((t.claims / maxVal) * 100);
+                return (
+                  <div key={idx} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', gap: '6px' }}>
+                    <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--primary-brand, #1e3a8a)' }}>
+                      {t.claims}
+                    </div>
+                    <div style={{ width: '100%', maxWidth: '28px', height: `${Math.max(barHeightPct, 15)}%`, backgroundColor: '#3b82f6', borderRadius: '4px 4px 0 0' }} />
+                    <span style={{ fontSize: '0.7rem', color: 'var(--text-subtle, #64748b)', whiteSpace: 'nowrap' }}>
+                      {t.date.slice(5)}
                     </span>
                   </div>
-                  <div style={{ width: '100%', height: '8px', backgroundColor: 'var(--bg-subtle, #f1f5f9)', borderRadius: '4px', overflow: 'hidden' }}>
-                    <div style={{ height: '100%', width: `${Math.max(pct, 4)}%`, backgroundColor: barColor, borderRadius: '4px', transition: 'width 0.4s ease' }} />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Visual 3: Claims Volume & Value Trend */}
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-            <div>
-              <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
-                Claims Velocity & Payout Volume (7-Day Trend)
-              </h3>
-              <p style={{ margin: '3px 0 0', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
-                Daily claim inflow count and approved payout volume
-              </p>
+                );
+              })}
             </div>
-            <TrendingUp width={16} height={16} style={{ color: 'var(--text-subtle, #64748b)' }} />
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px', height: '180px', paddingTop: '20px' }}>
-            {trend.map((t, idx) => {
-              const maxVal = Math.max(...trend.map(item => item.claims), 10);
-              const barHeightPct = Math.round((t.claims / maxVal) * 100);
-              return (
-                <div key={idx} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', gap: '6px' }}>
-                  <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--primary-brand, #1e3a8a)' }}>
-                    {t.claims}
-                  </div>
-                  <div style={{ width: '100%', maxWidth: '28px', height: `${Math.max(barHeightPct, 15)}%`, backgroundColor: '#3b82f6', borderRadius: '4px 4px 0 0' }} />
-                  <span style={{ fontSize: '0.7rem', color: 'var(--text-subtle, #64748b)', whiteSpace: 'nowrap' }}>
-                    {t.date.slice(5)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
         </div>
+      )}
 
-      </div>
+      {/* 4 & 5: PAYOUT EXPOSURE & APPROVAL AGING (CSM Only) */}
+      {!isSeniorCSR && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '18px' }}>
+          
+          {/* Visual 4: Payout Exposure by Approval Level */}
+          <div style={{ ...cardStyle, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
+                  Payout Exposure by Approval Authority
+                </h3>
+                <PieChart width={16} height={16} style={{ color: 'var(--text-subtle, #64748b)' }} />
+              </div>
+              <p style={{ margin: '0 0 16px', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
+                Level 1 (&lt; ₹1L) vs Level 2 (&ge; ₹1L) authorization split
+              </p>
 
-      {/* 4 & 5: PAYOUT EXPOSURE & APPROVAL AGING */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '18px' }}>
-        
-        {/* Visual 4: Payout Exposure by Approval Level */}
-        <div style={{ ...cardStyle, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-          <div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-around', padding: '12px 0' }}>
+                <div style={{ position: 'relative', width: '120px', height: '120px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <svg width="120" height="120" viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)' }}>
+                    <path
+                      stroke="var(--bg-subtle, #f1f5f9)"
+                      strokeWidth="4"
+                      fill="none"
+                      d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                    />
+                    <path
+                      stroke="#3b82f6"
+                      strokeDasharray={`${Math.round((l1Exposure / totalExposure) * 100)}, 100`}
+                      strokeWidth="4"
+                      strokeLinecap="round"
+                      fill="none"
+                      d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                    />
+                  </svg>
+                  <div style={{ position: 'absolute', textAlign: 'center' }}>
+                    <div style={{ fontSize: '0.68rem', color: 'var(--text-subtle, #64748b)', textTransform: 'uppercase', fontWeight: 700 }}>Total</div>
+                    <div style={{ fontSize: '0.85rem', fontWeight: 800, color: 'var(--text-main, #0f172a)' }}>
+                      {formatINR(totalExposure)}
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ width: '12px', height: '12px', borderRadius: '50%', backgroundColor: '#3b82f6' }} />
+                    <div>
+                      <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
+                        Level 1: Senior CSR & CSM
+                      </div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted, #475569)' }}>
+                        {formatINR(l1Exposure)} ({Math.round((l1Exposure / totalExposure) * 100)}%)
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ width: '12px', height: '12px', borderRadius: '50%', backgroundColor: '#8b5cf6' }} />
+                    <div>
+                      <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
+                        Level 2: CSM Only (&ge; ₹1L)
+                      </div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted, #475569)' }}>
+                        {formatINR(l2Exposure)} ({Math.round((l2Exposure / totalExposure) * 100)}%)
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ fontSize: '0.75rem', color: 'var(--text-subtle, #64748b)', padding: '8px 12px', backgroundColor: 'var(--bg-subtle, #f1f5f9)', borderRadius: '8px' }}>
+              Dual approval required above ₹5,00,000 threshold.
+            </div>
+          </div>
+
+          {/* Visual 5: Approval Aging & SLA Alert Buckets */}
+          <div style={cardStyle}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
               <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
-                Payout Exposure by Approval Authority
+                Approval Queue Aging & SLA Distribution
               </h3>
-              <PieChart width={16} height={16} style={{ color: 'var(--text-subtle, #64748b)' }} />
+              <Clock width={16} height={16} style={{ color: 'var(--text-subtle, #64748b)' }} />
             </div>
             <p style={{ margin: '0 0 16px', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
-              Level 1 (&lt; ₹1L) vs Level 2 (&ge; ₹1L) authorization split
+              Turnaround aging with strict 24-hour compliance target
             </p>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-around', padding: '12px 0' }}>
-              <div style={{ position: 'relative', width: '120px', height: '120px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <svg width="120" height="120" viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)' }}>
-                  <path
-                    stroke="var(--bg-subtle, #f1f5f9)"
-                    strokeWidth="4"
-                    fill="none"
-                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  />
-                  <path
-                    stroke="#3b82f6"
-                    strokeDasharray={`${Math.round((l1Exposure / totalExposure) * 100)}, 100`}
-                    strokeWidth="4"
-                    strokeLinecap="round"
-                    fill="none"
-                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  />
-                </svg>
-                <div style={{ position: 'absolute', textAlign: 'center' }}>
-                  <div style={{ fontSize: '0.68rem', color: 'var(--text-subtle, #64748b)', textTransform: 'uppercase', fontWeight: 700 }}>Total</div>
-                  <div style={{ fontSize: '0.85rem', fontWeight: 800, color: 'var(--text-main, #0f172a)' }}>
-                    {formatINR(totalExposure)}
-                  </div>
-                </div>
-              </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {aging.map((b) => {
+                const isBreach = b.bucket.includes('24h') || b.bucket.includes('Over');
+                const isWarning = b.bucket.includes('12-24h') || b.bucket.includes('4-12h');
+                const pct = Math.round((b.count / maxAgingCount) * 100);
+                const barColor = isBreach ? '#ef4444' : isWarning ? '#f59e0b' : '#10b981';
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <div style={{ width: '12px', height: '12px', borderRadius: '50%', backgroundColor: '#3b82f6' }} />
-                  <div>
-                    <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
-                      Level 1: Senior CSR & CSM
+                return (
+                  <div key={b.bucket} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem' }}>
+                      <span style={{ fontWeight: 600, color: isBreach ? '#ef4444' : 'var(--text-main, #0f172a)' }}>
+                        {b.bucket} {isBreach ? '• SLA Breached' : isWarning ? '• In Progress' : '• Healthy'}
+                      </span>
+                      <span style={{ color: 'var(--text-muted, #475569)', fontWeight: 600 }}>{b.count} approvals</span>
                     </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted, #475569)' }}>
-                      {formatINR(l1Exposure)} ({Math.round((l1Exposure / totalExposure) * 100)}%)
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <div style={{ width: '12px', height: '12px', borderRadius: '50%', backgroundColor: '#8b5cf6' }} />
-                  <div>
-                    <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
-                      Level 2: CSM Only (&ge; ₹1L)
-                    </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted, #475569)' }}>
-                      {formatINR(l2Exposure)} ({Math.round((l2Exposure / totalExposure) * 100)}%)
+                    <div style={{ width: '100%', height: '8px', backgroundColor: 'var(--bg-subtle, #f1f5f9)', borderRadius: '4px', overflow: 'hidden' }}>
+                      <div style={{ height: '100%', width: `${Math.max(pct, 5)}%`, backgroundColor: barColor, borderRadius: '4px', transition: 'width 0.4s ease' }} />
                     </div>
                   </div>
-                </div>
-              </div>
+                );
+              })}
             </div>
           </div>
 
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-subtle, #64748b)', padding: '8px 12px', backgroundColor: 'var(--bg-subtle, #f1f5f9)', borderRadius: '8px' }}>
-            Dual approval required above ₹5,00,000 threshold.
-          </div>
         </div>
-
-        {/* Visual 5: Approval Aging & SLA Alert Buckets */}
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-            <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
-              Approval Queue Aging & SLA Distribution
-            </h3>
-            <Clock width={16} height={16} style={{ color: 'var(--text-subtle, #64748b)' }} />
-          </div>
-          <p style={{ margin: '0 0 16px', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
-            Turnaround aging with strict 24-hour compliance target
-          </p>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {aging.map((b) => {
-              const isBreach = b.bucket.includes('24h') || b.bucket.includes('Over');
-              const isWarning = b.bucket.includes('12-24h') || b.bucket.includes('4-12h');
-              const pct = Math.round((b.count / maxAgingCount) * 100);
-              const barColor = isBreach ? '#ef4444' : isWarning ? '#f59e0b' : '#10b981';
-
-              return (
-                <div key={b.bucket} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem' }}>
-                    <span style={{ fontWeight: 600, color: isBreach ? '#ef4444' : 'var(--text-main, #0f172a)' }}>
-                      {b.bucket} {isBreach ? '• SLA Breached' : isWarning ? '• In Progress' : '• Healthy'}
-                    </span>
-                    <span style={{ color: 'var(--text-muted, #475569)', fontWeight: 600 }}>{b.count} approvals</span>
-                  </div>
-                  <div style={{ width: '100%', height: '8px', backgroundColor: 'var(--bg-subtle, #f1f5f9)', borderRadius: '4px', overflow: 'hidden' }}>
-                    <div style={{ height: '100%', width: `${Math.max(pct, 5)}%`, backgroundColor: barColor, borderRadius: '4px', transition: 'width 0.4s ease' }} />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-      </div>
+      )}
 
       {/* 6 & 7: TEAM PERFORMANCE & AI CONFIDENCE */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '18px' }}>
@@ -628,12 +762,14 @@ export default function AnalyticsDashboard({ apiUrl, token }) {
         <div style={cardStyle}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
             <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
-              Claims Operations Team Performance
+              {isSeniorCSR ? `Team ${effectiveUserTeam} Performance Matrix` : 'Claims Operations Team Performance'}
             </h3>
             <Users width={16} height={16} style={{ color: 'var(--text-subtle, #64748b)' }} />
           </div>
           <p style={{ margin: '0 0 14px', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
-            Representative handled volume, average handle time (AHT), and escalation rate
+            {isSeniorCSR
+              ? `Handled ticket volume, average handle time (AHT), and resolution rate for ${effectiveUserTeam}`
+              : 'Representative handled volume, average handle time (AHT), and escalation rate'}
           </p>
 
           <div style={{ overflowX: 'auto' }}>
@@ -702,7 +838,7 @@ export default function AnalyticsDashboard({ apiUrl, token }) {
       </div>
 
       {/* 8, 9 & 10: SENTIMENT, HEATMAP & TOP DENIAL REASONS */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '18px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: isSeniorCSR ? '1fr' : 'repeat(auto-fit, minmax(280px, 1fr))', gap: '18px' }}>
         
         {/* Visual 8: Customer Sentiment Trend */}
         <div style={cardStyle}>
@@ -730,68 +866,67 @@ export default function AnalyticsDashboard({ apiUrl, token }) {
           </div>
         </div>
 
-        {/* Visual 9: Policy Type vs Risk Tier Heatmap */}
-        <div style={cardStyle}>
-          <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
-            Risk Tier vs Policy Matrix
-          </h3>
-          <p style={{ margin: '3px 0 14px', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
-            Claim concentration density heatmap
-          </p>
+        {/* Visual 9: Policy Type vs Risk Tier Heatmap (CSM Only) */}
+        {!isSeniorCSR && (
+          <div style={cardStyle}>
+            <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
+              Risk Tier vs Policy Matrix
+            </h3>
+            <p style={{ margin: '3px 0 14px', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
+              Claim concentration density heatmap
+            </p>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1.8fr 1fr 1fr 1fr', gap: '6px', fontSize: '0.75rem', textAlign: 'center' }}>
-            <div style={{ fontWeight: 700, color: 'var(--text-subtle, #64748b)', textAlign: 'left' }}>Type</div>
-            <div style={{ fontWeight: 700, color: '#10b981' }}>Low</div>
-            <div style={{ fontWeight: 700, color: '#f59e0b' }}>Med</div>
-            <div style={{ fontWeight: 700, color: '#ef4444' }}>High</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1.8fr 1fr 1fr 1fr', gap: '6px', fontSize: '0.75rem', textAlign: 'center' }}>
+              <div style={{ fontWeight: 700, color: 'var(--text-subtle, #64748b)', textAlign: 'left' }}>Type</div>
+              <div style={{ fontWeight: 700, color: '#10b981' }}>Low</div>
+              <div style={{ fontWeight: 700, color: '#f59e0b' }}>Med</div>
+              <div style={{ fontWeight: 700, color: '#ef4444' }}>High</div>
 
-            {matrix.map((row, idx) => (
-              <React.Fragment key={idx}>
-                <div style={{ textAlign: 'left', fontWeight: 600, color: 'var(--text-main, #0f172a)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.policy_type}>
-                  {row.policy_type.replace(" Policy", "")}
-                </div>
-                <div style={{ padding: '4px', borderRadius: '4px', backgroundColor: 'rgba(16, 185, 129, 0.12)', color: '#047857', fontWeight: 700 }}>
-                  {row.low}
-                </div>
-                <div style={{ padding: '4px', borderRadius: '4px', backgroundColor: 'rgba(245, 158, 11, 0.12)', color: '#b45309', fontWeight: 700 }}>
-                  {row.med}
-                </div>
-                <div style={{ padding: '4px', borderRadius: '4px', backgroundColor: 'rgba(239, 68, 68, 0.12)', color: '#b91c1c', fontWeight: 700 }}>
-                  {row.high}
-                </div>
-              </React.Fragment>
-            ))}
+              {matrix.map((row, idx) => (
+                <React.Fragment key={idx}>
+                  <div style={{ textAlign: 'left', fontWeight: 600, color: 'var(--text-main, #0f172a)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.policy_type}>
+                    {row.policy_type.replace(" Policy", "")}
+                  </div>
+                  <div style={{ padding: '4px', borderRadius: '4px', backgroundColor: 'rgba(16, 185, 129, 0.12)', color: '#047857', fontWeight: 700 }}>
+                    {row.low}
+                  </div>
+                  <div style={{ padding: '4px', borderRadius: '4px', backgroundColor: 'rgba(245, 158, 11, 0.12)', color: '#b45309', fontWeight: 700 }}>
+                    {row.med}
+                  </div>
+                  <div style={{ padding: '4px', borderRadius: '4px', backgroundColor: 'rgba(239, 68, 68, 0.12)', color: '#b91c1c', fontWeight: 700 }}>
+                    {row.high}
+                  </div>
+                </React.Fragment>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
-        {/* Visual 10: Top Denial / Escalation Reasons */}
-        <div style={cardStyle}>
-          <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
-            Top Denial & Escalation Drivers
-          </h3>
-          <p style={{ margin: '3px 0 14px', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
-            Audited reason code frequency
-          </p>
+        {/* Visual 10: Top Denial / Escalation Reasons (CSM Only) */}
+        {!isSeniorCSR && (
+          <div style={cardStyle}>
+            <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
+              Top Denial & Escalation Drivers
+            </h3>
+            <p style={{ margin: '3px 0 14px', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
+              Audited reason code frequency
+            </p>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {reasons.map((r) => {
-              const pct = Math.round((r.count / maxReasonCount) * 100);
-              return (
-                <div key={r.reason} style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
-                    <span style={{ fontWeight: 600, color: 'var(--text-main, #0f172a)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px' }}>
-                      {r.reason}
-                    </span>
-                    <span style={{ fontWeight: 700, color: 'var(--text-muted, #475569)' }}>{r.count}</span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {reasons.map((r, i) => (
+                <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem' }}>
+                    <span style={{ fontWeight: 600, color: 'var(--text-main, #0f172a)' }}>{r.reason}</span>
+                    <span style={{ color: 'var(--text-muted, #475569)', fontWeight: 600 }}>{r.count}</span>
                   </div>
                   <div style={{ width: '100%', height: '8px', backgroundColor: 'var(--bg-subtle, #f1f5f9)', borderRadius: '4px', overflow: 'hidden' }}>
-                    <div style={{ height: '100%', width: `${Math.max(pct, 8)}%`, backgroundColor: '#ef4444', borderRadius: '4px' }} />
+                    <div style={{ height: '100%', width: `${Math.round((r.count / maxReasonCount) * 100)}%`, backgroundColor: '#ef4444', borderRadius: '4px' }} />
                   </div>
                 </div>
-              );
-            })}
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
       </div>
 
