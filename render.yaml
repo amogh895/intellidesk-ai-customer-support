@@ -3,6 +3,7 @@ services:
     name: intellidesk-backend
     runtime: docker
     dockerfilePath: Dockerfile
+    healthCheckPath: /api/health
     plan: standard
     envVars:
       - key: PORT
@@ -11,6 +12,8 @@ services:
         fromDatabase:
           name: intellidesk-db
           property: connectionString
+      - key: MONGO_URI
+        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: CORS_ORIGINS
@@ -18,6 +21,8 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: COPILOT_AUTONOMY
+        value: "true"
+      - key: AUTO_INGEST_ON_STARTUP
         value: "true"
 
 databases:

@@ -49,24 +49,60 @@ allowed_origins = [
     "http://127.0.0.1:3000",
     "https://intellidesk-ai-customer-support-gules.vercel.app"
 ]
+wildcard_origin = False
 if cors_env:
     for o in cors_env.split(","):
-        clean_o = o.strip()
-        if clean_o and clean_o not in allowed_origins:
+        clean_o = o.strip().rstrip("/")
+        if clean_o == "*":
+            wildcard_origin = True
+        elif clean_o and clean_o not in allowed_origins:
             allowed_origins.append(clean_o)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins if "*" not in allowed_origins else ["*"],
-    allow_credentials=True,
+    allow_origins=["*"] if wildcard_origin else allowed_origins,
+    allow_origin_regex=None if wildcard_origin else r"https://.*\.vercel\.app",
+    allow_credentials=not wildcard_origin,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 @app.on_event("startup")
 def on_startup():
+    import threading
+    from src.db_pg import SessionLocal
     init_db()
     logger.info("IntelliDesk Database tables initialized.")
+
+    # Auto-seed fresh deployments (e.g., Render PostgreSQL) without manual SSH
+    db = SessionLocal()
+    try:
+        has_staff = db.query(StaffModel).count() > 0
+        has_customers = db.query(CustomerModel).count() >= 200
+        has_chunks = db.query(PolicyChunkModel).count() > 0
+    finally:
+        db.close()
+
+    if not has_staff or not has_customers:
+        try:
+            from src.seed import seed_database
+            seed_database()
+            logger.info("Fresh database auto-seeded successfully.")
+        except Exception as e:
+            logger.warning(f"Startup auto-seeding deferred: {e}")
+
+    if not has_chunks and os.getenv("AUTO_INGEST_ON_STARTUP", "true").lower() == "true":
+        def _bg_ingest():
+            try:
+                from src.ingest_pgvector import ingest_policy_documents
+                ingest_policy_documents()
+                logger.info("Background policy vector ingestion complete.")
+            except Exception as e:
+                logger.warning(f"Background policy ingestion failed: {e}")
+
+        threading.Thread(target=_bg_ingest, daemon=True).start()
+        logger.info("Triggered background policy vector ingestion for fresh database.")
+
     if is_mongo_active():
         try:
             seed_relational_to_mongo()
@@ -588,23 +624,26 @@ async def stream_staff_requests():
     Pushes real-time notifications when customers submit new support requests.
     Includes periodic keep-alive heartbeat ping events.
     """
-    q = sse_broadcaster.subscribe_staff()
+    sub = sse_broadcaster.subscribe_staff()
 
     async def event_generator():
         try:
             yield "event: connected\ndata: {\"status\":\"connected\",\"stream\":\"staff_queue\"}\n\n"
             while True:
                 try:
-                    payload = await asyncio.wait_for(q.get(), timeout=15.0)
-                    event_type = payload.get("event", "message")
-                    event_data = json.dumps(payload.get("data", {}))
-                    yield f"event: {event_type}\ndata: {event_data}\n\n"
+                    msg = await asyncio.wait_for(sub.queue.get(), timeout=15.0)
+                    if isinstance(msg, str):
+                        yield msg
+                    else:
+                        event_type = msg.get("event", "message")
+                        event_data = json.dumps(msg.get("data", {}))
+                        yield f"event: {event_type}\ndata: {event_data}\n\n"
                 except asyncio.TimeoutError:
                     yield ": ping\n\n"
         except asyncio.CancelledError:
             pass
         finally:
-            sse_broadcaster.unsubscribe_staff(q)
+            sse_broadcaster.unsubscribe_staff(sub)
 
     return StreamingResponse(
         event_generator(),

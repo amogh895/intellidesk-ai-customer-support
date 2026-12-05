@@ -13,12 +13,20 @@ logger = logging.getLogger("intellidesk.db")
 sqlite_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "intellidesk_real.db")
 default_db = f"sqlite:///{sqlite_path}"
 
-DATABASE_URL = os.getenv("DATABASE_URL", default_db)
+raw_database_url = (os.getenv("DATABASE_URL") or "").strip()
+if raw_database_url.startswith("postgres://"):
+    DATABASE_URL = "postgresql+psycopg2://" + raw_database_url[len("postgres://"):]
+elif raw_database_url.startswith("postgresql://"):
+    DATABASE_URL = "postgresql+psycopg2://" + raw_database_url[len("postgresql://"):]
+elif raw_database_url:
+    DATABASE_URL = raw_database_url
+else:
+    DATABASE_URL = default_db
 
 # Engine initialization
 try:
-    if "postgresql" in DATABASE_URL:
-        engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args={"connect_timeout": 3})
+    if DATABASE_URL.startswith(("postgres://", "postgresql")):
+        engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args={"connect_timeout": 5})
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         logger.info("Connected to PostgreSQL Database engine.")
@@ -62,6 +70,12 @@ def init_db():
                 if cols_clm and "created_at" not in cols_clm:
                     conn.execute(text("ALTER TABLE claims ADD COLUMN created_at VARCHAR"))
 
+                # customer_conversations table
+                res_conv = conn.execute(text("PRAGMA table_info(customer_conversations)"))
+                cols_conv = [row[1] for row in res_conv.fetchall()]
+                if cols_conv and "team" not in cols_conv:
+                    conn.execute(text("ALTER TABLE customer_conversations ADD COLUMN team VARCHAR DEFAULT 'Team Alpha'"))
+
             elif engine.name == "postgresql":
                 conn.execute(text("ALTER TABLE customers ADD COLUMN IF NOT EXISTS hashed_password VARCHAR"))
                 conn.execute(text("ALTER TABLE approval_queue ADD COLUMN IF NOT EXISTS reason_code VARCHAR"))
@@ -71,6 +85,7 @@ def init_db():
                 conn.execute(text("ALTER TABLE approval_queue ADD COLUMN IF NOT EXISTS requires_dual_approval BOOLEAN DEFAULT FALSE"))
                 conn.execute(text("ALTER TABLE approval_queue ADD COLUMN IF NOT EXISTS dual_approved BOOLEAN DEFAULT FALSE"))
                 conn.execute(text("ALTER TABLE claims ADD COLUMN IF NOT EXISTS created_at VARCHAR"))
+                conn.execute(text("ALTER TABLE customer_conversations ADD COLUMN IF NOT EXISTS team VARCHAR DEFAULT 'Team Alpha'"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS idx_claims_status_created ON claims(status, created_at)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS idx_approvals_status_ts ON approval_queue(status, timestamp)"))
     except Exception as err:

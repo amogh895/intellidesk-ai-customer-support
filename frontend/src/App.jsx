@@ -155,7 +155,7 @@ export default function App() {
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3000);
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
 
       const res = await fetch(`${API_URL}/portal/auth/demo-login`, {
         method: "POST",
@@ -368,7 +368,7 @@ export default function App() {
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
 
       const [resC, resT, resA, resLog, resCl, resEv, resMetrics, resPipe] = await Promise.all([
         fetch(`${API_URL}/crm`, { headers, signal: controller.signal }).catch(() => null),
@@ -669,7 +669,7 @@ export default function App() {
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 1500);
+      const timeoutId = setTimeout(() => controller.abort(), 30000);
 
       const res = await fetch(`${API_URL}/staff/requests/${reqId}/process`, {
         method: "POST",
@@ -797,7 +797,7 @@ export default function App() {
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 1500);
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
 
       const res = await fetch(`${API_URL}/staff/requests/${reqId}/approve`, {
         method: "POST",

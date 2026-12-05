@@ -1,0 +1,9 @@
+# Optional evaluation, legacy Streamlit UI, and PDF report dependencies
+chromadb>=0.4.24
+langchain-chroma>=0.1.0
+langchain-huggingface>=0.0.1
+sentence-transformers>=2.6.0
+ragas>=0.1.6
+pandas>=2.2.0
+reportlab>=4.0
+streamlit>=1.32.0
