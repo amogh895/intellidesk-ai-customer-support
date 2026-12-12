@@ -2,9 +2,18 @@ import os
 import shutil
 import argparse
 from pathlib import Path
-from langchain_community.document_loaders import TextLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_chroma import Chroma
+
+try:
+    from langchain_community.document_loaders import TextLoader
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+    from langchain_chroma import Chroma
+    CHROMA_AVAILABLE = True
+except ImportError:
+    TextLoader = None
+    RecursiveCharacterTextSplitter = None
+    Chroma = None
+    CHROMA_AVAILABLE = False
+
 from src.retrieval.embeddings import get_embeddings_model
 from src.config.config import settings
 
@@ -61,6 +70,13 @@ def ingest_data(chunk_size: int = 500, chunk_overlap: int = 100, persist_dir: st
     """
     Ingest, split, and embed documents into ChromaDB.
     """
+    if not CHROMA_AVAILABLE:
+        print(
+            "[INFO] Legacy ChromaDB dependencies (langchain_chroma/chromadb) are not installed in this slim production build. "
+            "Skipping legacy Chroma ingestion; production uses PostgreSQL/SQLite vector storage via src/ingest_pgvector.py on startup."
+        )
+        return
+
     if persist_dir is None:
         persist_dir = settings.CHROMA_DB_PATH
 

@@ -201,8 +201,7 @@ def seed_relational_to_mongo():
                     "tier": s.tier,
                     "team": s.team,
                     "supervisor": s.supervisor,
-                    "avatar": s.avatar,
-                    "created_at": s.created_at.isoformat() if s.created_at else None
+                    "avatar": s.avatar
                 }
                 for s in staff_records
             ]
@@ -222,8 +221,7 @@ def seed_relational_to_mongo():
                     "policy_type": c.policy_type,
                     "status": c.status,
                     "premium": c.premium,
-                    "risk_tier": c.risk_tier,
-                    "created_at": c.created_at.isoformat() if c.created_at else None
+                    "risk_tier": c.risk_tier
                 }
                 for c in customers
             ]
@@ -235,14 +233,15 @@ def seed_relational_to_mongo():
         if claims:
             claim_docs = [
                 {
-                    "id": c.id,
+                    "id": c.claim_id,
+                    "claim_id": c.claim_id,
                     "customer_id": c.customer_id,
-                    "policy_id": c.policy_id,
+                    "policy_number": c.policy_number,
+                    "date": c.date,
                     "amount": c.amount,
                     "status": c.status,
-                    "claim_type": c.claim_type,
-                    "details": c.details,
-                    "created_at": c.created_at.isoformat() if c.created_at else None
+                    "reason": c.reason,
+                    "created_at": c.created_at
                 }
                 for c in claims
             ]
@@ -255,17 +254,21 @@ def seed_relational_to_mongo():
             approval_docs = [
                 {
                     "id": a.id,
-                    "claim_id": a.claim_id,
+                    "thread_id": a.thread_id,
                     "customer_id": a.customer_id,
+                    "customer_name": a.customer_name,
+                    "action_type": a.action_type,
                     "amount": a.amount,
                     "status": a.status,
+                    "required_level": a.required_level,
+                    "required_role": a.required_role,
                     "details": a.details,
                     "reason_code": a.reason_code,
                     "reviewer_note": a.reviewer_note,
                     "resolved_by": a.resolved_by,
                     "requires_dual_approval": a.requires_dual_approval,
                     "dual_approved": a.dual_approved,
-                    "created_at": a.created_at.isoformat() if a.created_at else None
+                    "timestamp": a.timestamp
                 }
                 for a in approvals
             ]
