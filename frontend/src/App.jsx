@@ -58,7 +58,19 @@ export default function App() {
   const [kbFilterQuery, setKbFilterQuery] = useState("");
   const [kbStats] = useState({ vector_database: "PostgreSQL + pgvector", total_embeddings: 107 });
   const [evalMetrics, setEvalMetrics] = useState([]);
-  const [pipelineClaims, setPipelineClaims] = useState([]);
+  const [pipelineClaims, setPipelineClaims] = useState({
+    New: [],
+    "Under Review": [],
+    "Awaiting Approval": [],
+    Settled: [],
+    Rejected: []
+  });
+  const [showNewClaimForm, setShowNewClaimForm] = useState(false);
+  const [newClaimCustomerId, setNewClaimCustomerId] = useState("CRM-101");
+  const [newClaimAmount, setNewClaimAmount] = useState("25000");
+  const [newClaimReason, setNewClaimReason] = useState("");
+  const [newClaimStage, setNewClaimStage] = useState("New");
+  const [isCreatingClaim, setIsCreatingClaim] = useState(false);
   const [_dashboardMetrics, setDashboardMetrics] = useState({
     avg_latency: "1.2s",
     groundedness_rate: "96.4%",
@@ -540,9 +552,42 @@ export default function App() {
           const data = JSON.parse(e.data);
           showToast(`✅ Approval Resolved: ${data.id} (${data.status})`);
           setPendingApprovals((prev) => prev.filter(a => a.id !== data.id));
+          fetch(`${API_URL}/claims/pipeline`, {
+            headers: user.token ? { "Authorization": `Bearer ${user.token}` } : {}
+          })
+            .then(r => (r.ok ? r.json() : null))
+            .then(d => { if (d && typeof d === "object") setPipelineClaims(d); })
+            .catch(() => {});
+          setAnalyticsRefreshKey((k) => k + 1);
         } catch (err) {
           console.error("Error parsing approval_resolved SSE:", err);
         }
+      });
+
+      eventSource.addEventListener("claim_created", (e) => {
+        try {
+          const data = JSON.parse(e.data);
+          showToast(`📋 New Claim Filed: ${data.claim_id}`);
+          fetch(`${API_URL}/claims/pipeline`, {
+            headers: user.token ? { "Authorization": `Bearer ${user.token}` } : {}
+          })
+            .then(r => (r.ok ? r.json() : null))
+            .then(d => { if (d && typeof d === "object") setPipelineClaims(d); })
+            .catch(() => {});
+          setAnalyticsRefreshKey((k) => k + 1);
+        } catch (err) {
+          console.error("Error parsing claim_created SSE:", err);
+        }
+      });
+
+      eventSource.addEventListener("claim_updated", () => {
+        fetch(`${API_URL}/claims/pipeline`, {
+          headers: user.token ? { "Authorization": `Bearer ${user.token}` } : {}
+        })
+          .then(r => (r.ok ? r.json() : null))
+          .then(d => { if (d && typeof d === "object") setPipelineClaims(d); })
+          .catch(() => {});
+        setAnalyticsRefreshKey((k) => k + 1);
       });
 
       eventSource.addEventListener("ticket_created", (e) => {
@@ -1150,7 +1195,78 @@ export default function App() {
     }
   };
 
+  const refreshPipelineFromDB = async () => {
+    try {
+      const res = await fetch(`${API_URL}/claims/pipeline`, {
+        headers: user.token ? { "Authorization": `Bearer ${user.token}` } : {}
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data === "object") setPipelineClaims(data);
+      }
+    } catch {}
+  };
+
+  const handleCreateFreshClaim = async (e) => {
+    e.preventDefault();
+    const numericAmt = parseFloat(newClaimAmount);
+    if (!newClaimReason.trim() || Number.isNaN(numericAmt) || numericAmt <= 0) {
+      showToast("⚠️ Enter a valid claim amount and incident reason.");
+      return;
+    }
+    setIsCreatingClaim(true);
+    try {
+      const res = await fetch(`${API_URL}/claims`, {
+        method: "POST",
+        headers: {
+          "Authorization": user.token ? `Bearer ${user.token}` : "",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          customer_id: newClaimCustomerId,
+          amount: numericAmt,
+          reason: newClaimReason.trim(),
+          stage: newClaimStage
+        })
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      await refreshPipelineFromDB();
+      setAnalyticsRefreshKey((k) => k + 1);
+      if (newClaimStage === "Awaiting Approval") {
+        fetchRealData();
+      }
+      setNewClaimReason("");
+      setShowNewClaimForm(false);
+      showToast(`✅ Claim ${data.claim?.claim_id || ""} saved to database under ${newClaimStage}!`);
+    } catch (err) {
+      showToast(`❌ Failed to file claim: ${err.message}`);
+    } finally {
+      setIsCreatingClaim(false);
+    }
+  };
+
   const handleMovePipelineStage = async (claimId, newStage) => {
+    // Optimistically move card inside the 5-stage dictionary object
+    setPipelineClaims((prev) => {
+      if (!prev || Array.isArray(prev)) return prev;
+      let movedCard = null;
+      const next = {};
+      for (const [stageKey, cards] of Object.entries(prev)) {
+        const list = Array.isArray(cards) ? cards : [];
+        const found = list.find((c) => c.claim_id === claimId);
+        if (found) movedCard = { ...found, status: newStage };
+        next[stageKey] = list.filter((c) => c.claim_id !== claimId);
+      }
+      if (movedCard) {
+        next[newStage] = [movedCard, ...(next[newStage] || [])];
+      }
+      return next;
+    });
+
     try {
       const res = await fetch(`${API_URL}/claims/${claimId}/stage`, {
         method: "PUT",
@@ -1164,15 +1280,16 @@ export default function App() {
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         showToast(`❌ Stage change error: ${errData.detail || "Permission denied"}`);
+        await refreshPipelineFromDB();
         return;
       }
 
-      showToast(`✓ Claim ${claimId} moved to ${newStage}`);
-      setPipelineClaims((prev) =>
-        prev.map(c => c.claim_id === claimId ? { ...c, status: newStage } : c)
-      );
+      showToast(`✓ Claim ${claimId} persisted in database under ${newStage}`);
+      await refreshPipelineFromDB();
+      setAnalyticsRefreshKey((k) => k + 1);
     } catch {
       showToast("❌ Failed to update claim stage on server.");
+      await refreshPipelineFromDB();
     }
   };
 
@@ -2575,10 +2692,89 @@ export default function App() {
           {/* PAGE: PIPELINE KANBAN BOARD */}
           {activeTab === "pipeline" && (
             <div className="page-container" style={{ padding: "20px" }}>
-              <div className="page-header" style={{ marginBottom: "16px" }}>
-                <h2>Claims Pipeline Board (Kanban)</h2>
-                <p>Live claims queue segmented by lifecycle stage with SLA countdowns and risk badges.</p>
+              <div className="page-header" style={{ marginBottom: "16px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "16px", flexWrap: "wrap" }}>
+                <div>
+                  <h2>Claims Pipeline Board (Kanban)</h2>
+                  <p>Live database-synced claims queue across PostgreSQL &amp; MongoDB with drag-and-drop stage transitions.</p>
+                </div>
+                <button
+                  className="btn-primary"
+                  onClick={() => setShowNewClaimForm((prev) => !prev)}
+                  style={{ whiteSpace: "nowrap" }}
+                >
+                  {showNewClaimForm ? "Cancel" : "+ File New Claim"}
+                </button>
               </div>
+
+              {showNewClaimForm && (
+                <form
+                  onSubmit={handleCreateFreshClaim}
+                  style={{
+                    background: "var(--card-bg, #ffffff)",
+                    border: "1px solid var(--border-color)",
+                    borderRadius: "10px",
+                    padding: "16px",
+                    marginBottom: "16px",
+                    display: "grid",
+                    gridTemplateColumns: "1.1fr 0.8fr 1.6fr 1fr auto",
+                    gap: "12px",
+                    alignItems: "end"
+                  }}
+                >
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 700, marginBottom: "6px" }}>Customer</label>
+                    <select
+                      value={newClaimCustomerId}
+                      onChange={(e) => setNewClaimCustomerId(e.target.value)}
+                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid var(--border-color)" }}
+                    >
+                      {(customers.length > 0 ? customers.slice(0, 15) : DEMO_CUSTOMERS).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 700, marginBottom: "6px" }}>Claim Amount (₹)</label>
+                    <input
+                      type="number"
+                      min="100"
+                      value={newClaimAmount}
+                      onChange={(e) => setNewClaimAmount(e.target.value)}
+                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid var(--border-color)" }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 700, marginBottom: "6px" }}>Damage / Incident Reason</label>
+                    <input
+                      type="text"
+                      placeholder="e.g., Rear bumper & tail lamp collision repair"
+                      value={newClaimReason}
+                      onChange={(e) => setNewClaimReason(e.target.value)}
+                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid var(--border-color)" }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 700, marginBottom: "6px" }}>Initial Stage</label>
+                    <select
+                      value={newClaimStage}
+                      onChange={(e) => setNewClaimStage(e.target.value)}
+                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid var(--border-color)" }}
+                    >
+                      <option value="New">New</option>
+                      <option value="Under Review">Under Review</option>
+                      <option value="Awaiting Approval">Awaiting Approval</option>
+                      <option value="Settled">Settled</option>
+                      <option value="Rejected">Rejected</option>
+                    </select>
+                  </div>
+                  <button type="submit" className="btn-primary" disabled={isCreatingClaim}>
+                    {isCreatingClaim ? "Saving..." : "Create Claim"}
+                  </button>
+                </form>
+              )}
+
               <ClaimsPipelineBoard
                 pipeline={pipelineClaims}
                 onMoveStage={handleMovePipelineStage}

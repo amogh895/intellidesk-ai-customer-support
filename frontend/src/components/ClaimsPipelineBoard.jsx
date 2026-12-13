@@ -73,7 +73,7 @@ export default function ClaimsPipelineBoard({
         }}
       >
         {columns.map((col) => {
-          const cards = (pipeline[col.key] || []).filter((c) => {
+          const cards = ((pipeline && pipeline[col.key]) || []).filter((c) => {
             if (!filterQuery.trim()) return true;
             const q = filterQuery.toLowerCase();
             return (

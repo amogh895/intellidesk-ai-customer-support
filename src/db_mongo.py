@@ -71,6 +71,39 @@ def is_mongo_active() -> bool:
 
 # ─── REAL-TIME SYNC & TRANSACTION INTEGRITY HELPERS ───
 
+def upsert_claim_mongo(claim_dict: Dict[str, Any]) -> bool:
+    """
+    Creates or updates a claim document in MongoDB 'claims' collection.
+    """
+    db = get_mongo_db()
+    if db is None:
+        return False
+
+    try:
+        c_id = claim_dict.get("claim_id") or claim_dict.get("id")
+        if not c_id:
+            return False
+
+        now = datetime.utcnow().isoformat()
+        doc = {
+            "id": c_id,
+            "claim_id": c_id,
+            "customer_id": claim_dict.get("customer_id"),
+            "policy_number": claim_dict.get("policy_number"),
+            "date": claim_dict.get("date"),
+            "amount": float(claim_dict.get("amount") or 0.0),
+            "status": claim_dict.get("status", "New"),
+            "reason": claim_dict.get("reason", ""),
+            "created_at": claim_dict.get("created_at") or now,
+            "updated_at": now,
+        }
+        db.claims.update_one({"id": c_id}, {"$set": doc}, upsert=True)
+        return True
+    except Exception as e:
+        logger.error(f"Error upserting claim in MongoDB: {e}")
+        return False
+
+
 def sync_claim_stage_mongo(claim_id: str, new_stage: str, updated_by: str = "CSM") -> bool:
     """
     Atomically updates a claim's stage in MongoDB 'claims' collection

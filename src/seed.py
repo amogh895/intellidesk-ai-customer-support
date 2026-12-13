@@ -202,6 +202,59 @@ def _ensure_team_tickets_and_text_channels(db):
             _, ag_name, ag_team = TIER3_AGENTS[idx % len(TIER3_AGENTS)]
             t.team = ag_team
             t.assigned_agent = ag_name
+
+    # Ensure Claims Pipeline Board has baseline claims across all 5 stages when only legacy single claim exists
+    if db.query(ClaimModel).count() <= 1:
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        baseline_claims = [
+            ClaimModel(
+                claim_id="CLM-8812",
+                customer_id="CRM-101",
+                policy_number="POL-NB-2026-9921",
+                date=today_str,
+                amount=12500.0,
+                status="Settled",
+                reason="Bumper damage repair",
+            ),
+            ClaimModel(
+                claim_id="CLM-9101",
+                customer_id="CRM-102",
+                policy_number="POL-NB-2026-4410",
+                date=today_str,
+                amount=18500.0,
+                status="New",
+                reason="Side mirror & door panel scrape in parking lot",
+            ),
+            ClaimModel(
+                claim_id="CLM-9102",
+                customer_id="CRM-104",
+                policy_number="POL-NB-2026-0104",
+                date=today_str,
+                amount=42000.0,
+                status="Under Review",
+                reason="Front windshield & headlamp assembly replacement",
+            ),
+            ClaimModel(
+                claim_id="CLM-9104",
+                customer_id="CRM-103",
+                policy_number="POL-NB-2026-1189",
+                date=today_str,
+                amount=84000.0,
+                status="Awaiting Approval",
+                reason="Commercial fleet axle & suspension repair (exceeds threshold)",
+            ),
+            ClaimModel(
+                claim_id="CLM-9105",
+                customer_id="CRM-105",
+                policy_number="POL-NB-2026-0105",
+                date=today_str,
+                amount=29000.0,
+                status="Rejected",
+                reason="Routine wear & tear outside accidental damage coverage",
+            ),
+        ]
+        for bc in baseline_claims:
+            db.merge(bc)
     db.commit()
 
 def seed_database():
@@ -286,16 +339,56 @@ def seed_database():
             )
             db.merge(pol)
 
-        # Seed default claims
-        db.merge(ClaimModel(
-            claim_id="CLM-8812",
-            customer_id="CRM-101",
-            policy_number="POL-NB-2026-9921",
-            date="2025-11-14",
-            amount=12500.0,
-            status="Settled",
-            reason="Bumper damage repair"
-        ))
+        # Seed default claims across all 5 Kanban pipeline stages
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        for bc in [
+            ClaimModel(
+                claim_id="CLM-8812",
+                customer_id="CRM-101",
+                policy_number="POL-NB-2026-9921",
+                date=today_str,
+                amount=12500.0,
+                status="Settled",
+                reason="Bumper damage repair",
+            ),
+            ClaimModel(
+                claim_id="CLM-9101",
+                customer_id="CRM-102",
+                policy_number="POL-NB-2026-4410",
+                date=today_str,
+                amount=18500.0,
+                status="New",
+                reason="Side mirror & door panel scrape in parking lot",
+            ),
+            ClaimModel(
+                claim_id="CLM-9102",
+                customer_id="CRM-104",
+                policy_number="POL-NB-2026-0104",
+                date=today_str,
+                amount=42000.0,
+                status="Under Review",
+                reason="Front windshield & headlamp assembly replacement",
+            ),
+            ClaimModel(
+                claim_id="CLM-9104",
+                customer_id="CRM-103",
+                policy_number="POL-NB-2026-1189",
+                date=today_str,
+                amount=84000.0,
+                status="Awaiting Approval",
+                reason="Commercial fleet axle & suspension repair (exceeds threshold)",
+            ),
+            ClaimModel(
+                claim_id="CLM-9105",
+                customer_id="CRM-105",
+                policy_number="POL-NB-2026-0105",
+                date=today_str,
+                amount=29000.0,
+                status="Rejected",
+                reason="Routine wear & tear outside accidental damage coverage",
+            ),
+        ]:
+            db.merge(bc)
 
         # Seed fresh baseline ticket records across Team Alpha & Team Bravo
         now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

@@ -33,6 +33,7 @@ from src.db_mongo import (
     upsert_ticket_mongo,
     update_ticket_status_mongo,
     upsert_support_request_mongo,
+    upsert_claim_mongo,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -1189,10 +1190,10 @@ def resolve_approval_decision(
         appr.second_approver = req.second_approver
         appr.dual_approved = True
 
-    # Update associated claim status
+    # Update associated claim status across pre-settlement pipeline stages
     claim = db.query(ClaimModel).filter(
         (ClaimModel.customer_id == appr.customer_id) &
-        (ClaimModel.status == "Under Review")
+        (ClaimModel.status.in_(["Awaiting Approval", "Under Review", "New"]))
     ).first()
     if claim:
         claim.status = "Settled" if req.approved else "Rejected"
@@ -1254,6 +1255,21 @@ def resolve_approval_decision(
     })
     sse_broadcaster.broadcast_to_staff("kpi_update", {"type": "payout_resolved", "amount": appr.amount})
     sse_broadcaster.broadcast_to_staff("analytics_update", {"stage": "decision", "id": appr.id})
+    if claim:
+        upsert_claim_mongo({
+            "claim_id": claim.claim_id,
+            "customer_id": claim.customer_id,
+            "policy_number": claim.policy_number,
+            "date": claim.date,
+            "amount": claim.amount,
+            "status": claim.status,
+            "reason": claim.reason,
+        })
+        sse_broadcaster.broadcast_to_staff("claim_updated", {
+            "claim_id": claim.claim_id,
+            "new_stage": claim.status,
+            "updated_by": actor_name,
+        })
 
     return {
         "status": "success",
@@ -1699,9 +1715,97 @@ def search_claims_and_customers(q: str = Query(...), db=Depends(get_db)):
     }
 
 # ─── CLAIMS PIPELINE (KANBAN BOARD) ───
+ALLOWED_CLAIM_STAGES = {"New", "Under Review", "Awaiting Approval", "Settled", "Rejected"}
+
 class ClaimStageUpdateInput(BaseModel):
     stage: str
     reason: Optional[str] = "Pipeline stage transition"
+
+class CreateClaimInput(BaseModel):
+    customer_id: str = "CRM-101"
+    amount: float
+    reason: str
+    stage: Optional[str] = "New"
+    policy_number: Optional[str] = None
+
+@app.post("/api/claims")
+def create_claim(
+    req: CreateClaimInput,
+    current_staff: Dict[str, Any] = Depends(get_current_staff),
+    db=Depends(get_db)
+):
+    """Creates a new claim persisted in PostgreSQL & MongoDB and broadcasts via SSE."""
+    if req.stage not in ALLOWED_CLAIM_STAGES:
+        raise HTTPException(status_code=400, detail=f"Invalid stage '{req.stage}'. Must be one of {sorted(ALLOWED_CLAIM_STAGES)}.")
+    if req.amount <= 0 or not req.reason.strip():
+        raise HTTPException(status_code=400, detail="Valid positive claim amount and reason are required.")
+
+    cust = db.query(CustomerModel).filter(CustomerModel.id == req.customer_id).first()
+    if not cust:
+        raise HTTPException(status_code=404, detail=f"Customer '{req.customer_id}' not found.")
+
+    c_id = f"CLM-{uuid.uuid4().hex[:4].upper()}"
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    new_claim = ClaimModel(
+        claim_id=c_id,
+        customer_id=cust.id,
+        policy_number=req.policy_number or cust.policy_number,
+        date=today_str,
+        amount=float(req.amount),
+        status=req.stage,
+        reason=req.reason.strip(),
+    )
+    db.add(new_claim)
+
+    # Automatically queue CSM approval if filed directly into Awaiting Approval
+    if req.stage == "Awaiting Approval":
+        appr_id = f"APP-{uuid.uuid4().hex[:4].upper()}"
+        db.add(ApprovalQueueModel(
+            id=appr_id,
+            thread_id=f"tr_{uuid.uuid4().hex[:8]}",
+            customer_id=cust.id,
+            customer_name=cust.name,
+            action_type="Claim Payout Approval",
+            amount=float(req.amount),
+            requestor=current_staff.get("name", "Staff"),
+            risk_tier=f"{cust.risk_tier} Risk" if cust.risk_tier else "Medium Risk",
+            confidence=85,
+            details=f"Claim {c_id}: {req.reason.strip()}",
+            status="pending",
+            required_level=2,
+            required_role="Customer Service Manager (CSM)",
+        ))
+
+    db.commit()
+
+    claim_payload = {
+        "claim_id": new_claim.claim_id,
+        "customer_id": cust.id,
+        "customer_name": cust.name,
+        "policy_number": new_claim.policy_number,
+        "amount": new_claim.amount,
+        "date": new_claim.date,
+        "status": new_claim.status,
+        "reason": new_claim.reason,
+        "risk_tier": cust.risk_tier or "Low",
+        "sla_hours_remaining": 24,
+        "sla_breach": False,
+        "fraud_flags": {
+            "excessive_payout": new_claim.amount > ((cust.premium or 15000.0) * 3),
+            "high_risk_tier": cust.risk_tier == "High",
+            "repeat_claimant": len(cust.claims) > 1 if cust.claims else False,
+        },
+        "evidence": ["surveyor_assessment.pdf", "repair_estimate_authorized.pdf"],
+    }
+
+    try:
+        upsert_claim_mongo(claim_payload)
+    except Exception as e:
+        logger.warning(f"MongoDB claim upsert notice: {e}")
+
+    sse_broadcaster.broadcast_to_staff("claim_created", claim_payload)
+    sse_broadcaster.broadcast_to_staff("analytics_update", {"type": "claim_created", "claim_id": c_id})
+    return {"status": "success", "claim": claim_payload}
 
 @app.get("/api/claims/pipeline")
 def get_claims_pipeline(db=Depends(get_db)):
@@ -1779,6 +1883,12 @@ def update_claim_stage(
     db=Depends(get_db)
 ):
     """Drag-to-reassign or update Kanban pipeline stage for claim"""
+    if req.stage not in ALLOWED_CLAIM_STAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid stage '{req.stage}'. Must be one of {sorted(ALLOWED_CLAIM_STAGES)}."
+        )
+
     clm = db.query(ClaimModel).filter(ClaimModel.claim_id == claim_id).first()
     if not clm:
         raise HTTPException(status_code=404, detail=f"Claim '{claim_id}' not found.")
@@ -1803,17 +1913,26 @@ def update_claim_stage(
 
     try:
         sync_claim_stage_mongo(claim_id, req.stage, updated_by=current_staff.get('name', 'Staff'))
+        upsert_claim_mongo({
+            "claim_id": clm.claim_id,
+            "customer_id": clm.customer_id,
+            "policy_number": clm.policy_number,
+            "date": clm.date,
+            "amount": clm.amount,
+            "status": clm.status,
+            "reason": clm.reason,
+        })
     except Exception as e:
         logger.warning(f"MongoDB claim stage sync notice: {e}")
 
-    # Emit real-time SSE stream update
-    sse_broadcaster.broadcast_to_staff("ticket_updated", {
+    # Emit real-time SSE stream updates for Pipeline & Analytics
+    sse_broadcaster.broadcast_to_staff("claim_updated", {
         "claim_id": claim_id,
         "old_stage": old_stage,
         "new_stage": req.stage,
         "updated_by": current_staff.get("name")
     })
-    sse_broadcaster.broadcast_to_staff("analytics_update", {"type": "pipeline_transition"})
+    sse_broadcaster.broadcast_to_staff("analytics_update", {"type": "pipeline_transition", "claim_id": claim_id})
 
     return {"status": "success", "claim_id": claim_id, "new_stage": req.stage}
 
