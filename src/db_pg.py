@@ -70,11 +70,13 @@ def init_db():
                 if cols_clm and "created_at" not in cols_clm:
                     conn.execute(text("ALTER TABLE claims ADD COLUMN created_at VARCHAR"))
 
-                # customer_conversations table
-                res_conv = conn.execute(text("PRAGMA table_info(customer_conversations)"))
-                cols_conv = [row[1] for row in res_conv.fetchall()]
-                if cols_conv and "team" not in cols_conv:
-                    conn.execute(text("ALTER TABLE customer_conversations ADD COLUMN team VARCHAR DEFAULT 'Team Alpha'"))
+                # tickets table
+                res_tck = conn.execute(text("PRAGMA table_info(tickets)"))
+                cols_tck = [row[1] for row in res_tck.fetchall()]
+                if cols_tck and "team" not in cols_tck:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN team VARCHAR DEFAULT 'Team Alpha'"))
+                if cols_tck and "assigned_agent" not in cols_tck:
+                    conn.execute(text("ALTER TABLE tickets ADD COLUMN assigned_agent VARCHAR DEFAULT 'Sarah Jenkins'"))
 
             elif engine.name == "postgresql":
                 conn.execute(text("ALTER TABLE customers ADD COLUMN IF NOT EXISTS hashed_password VARCHAR"))
@@ -85,7 +87,8 @@ def init_db():
                 conn.execute(text("ALTER TABLE approval_queue ADD COLUMN IF NOT EXISTS requires_dual_approval BOOLEAN DEFAULT FALSE"))
                 conn.execute(text("ALTER TABLE approval_queue ADD COLUMN IF NOT EXISTS dual_approved BOOLEAN DEFAULT FALSE"))
                 conn.execute(text("ALTER TABLE claims ADD COLUMN IF NOT EXISTS created_at VARCHAR"))
-                conn.execute(text("ALTER TABLE customer_conversations ADD COLUMN IF NOT EXISTS team VARCHAR DEFAULT 'Team Alpha'"))
+                conn.execute(text("ALTER TABLE tickets ADD COLUMN IF NOT EXISTS team VARCHAR DEFAULT 'Team Alpha'"))
+                conn.execute(text("ALTER TABLE tickets ADD COLUMN IF NOT EXISTS assigned_agent VARCHAR DEFAULT 'Sarah Jenkins'"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS idx_claims_status_created ON claims(status, created_at)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS idx_approvals_status_ts ON approval_queue(status, timestamp)"))
     except Exception as err:

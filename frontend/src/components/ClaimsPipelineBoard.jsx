@@ -11,7 +11,6 @@ const formatINR = (val) => {
 export default function ClaimsPipelineBoard({
   pipeline,
   onMoveStage,
-  onOpenEvidence,
   currentUserRole: _currentUserRole
 }) {
   const [filterQuery, setFilterQuery] = useState("");
@@ -203,24 +202,8 @@ export default function ClaimsPipelineBoard({
                         )}
                       </div>
 
-                      {/* Bottom action row: Evidence & Stage Shift */}
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "0.4rem", paddingTop: "0.4rem", borderTop: "1px solid var(--border-color)" }}>
-                        <button
-                          type="button"
-                          onClick={() => onOpenEvidence && onOpenEvidence(c)}
-                          style={{
-                            background: "transparent",
-                            border: "none",
-                            color: "var(--accent-color)",
-                            fontSize: "0.75rem",
-                            cursor: "pointer",
-                            padding: 0,
-                            textDecoration: "underline"
-                          }}
-                        >
-                          📎 View Evidence ({c.evidence ? c.evidence.length : 2})
-                        </button>
-
+                      {/* Bottom action row: Stage Shift */}
+                      <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", marginTop: "0.4rem", paddingTop: "0.4rem", borderTop: "1px solid var(--border-color)" }}>
                         {/* Quick stage selector */}
                         <select
                           value={c.status}

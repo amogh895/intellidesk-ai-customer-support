@@ -143,22 +143,18 @@ def require_csm(staff: Dict[str, Any] = Depends(get_current_staff)) -> Dict[str,
 
 def validate_approval_permission(staff: Dict[str, Any], amount: float) -> None:
     """
-    Enforces RBAC on payout amounts:
-    - Support Agent: 403 Forbidden on all approvals
-    - Level 1 (< 100,000 INR): Senior CSR or CSM
-    - Level 2 (>= 100,000 INR): CSM only
+    Enforces strict CSM-only RBAC on all claim payout approvals:
+    - Customer Service Manager (CSM) (tier 1): Authorized for all claim approvals.
+    - Support Agent (tier 3) & Technical Support Specialist / Senior CSR (tier 2): 403 Forbidden.
     """
     role = staff.get("role", "")
     tier = staff.get("tier", 3)
 
-    if role == "Support Agent" or tier > 2:
+    if tier != 1 and role != "Customer Service Manager (CSM)":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="RBAC Violation: Support Agents do not have approval permissions. Escalated to Senior CSR or CSM."
-        )
-
-    if amount >= settings.LEVEL_1_APPROVAL_MAX_INR and tier != 1 and role != "Customer Service Manager (CSM)":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"RBAC Violation: Payout of ₹{amount:,.0f} requires Level 2 (Customer Service Manager) authorization."
+            detail=(
+                f"RBAC Violation: Claim approvals are restricted strictly to Customer Service Manager (CSM) only. "
+                f"Role '{role}' cannot authorize claim payouts."
+            )
         )

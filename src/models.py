@@ -27,7 +27,7 @@ class SupportRequestModel(Base):
 
     id = Column(String, primary_key=True, index=True) # e.g. REQ-2026-001
     customer_id = Column(String, ForeignKey("customers.id"), nullable=False, index=True)
-    channel = Column(String, default="text") # 'text' | 'voice'
+    channel = Column(String, default="text") # 'text' only
     original_query = Column(Text, nullable=False)
     redacted_query = Column(Text, nullable=False)
     status = Column(String, default="new", index=True) # 'new'|'in_progress'|'awaiting_approval'|'answered'|'closed'
@@ -85,6 +85,8 @@ class TicketModel(Base):
     priority = Column(String, default="Normal")
     risk_tier = Column(String, default="Low")
     status = Column(String, default="Active")
+    team = Column(String, default="Team Alpha", index=True)
+    assigned_agent = Column(String, default="Sarah Jenkins")
     created_at = Column(String, default=lambda: datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 class ApprovalQueueModel(Base):
@@ -136,23 +138,6 @@ class AuditLogModel(Base):
     status = Column(String, nullable=False)
     compliance = Column(String, default="SOC2 PASSED")
     details = Column(Text, nullable=False)
-
-# ─── CENTRALIZED CONVERSATION & CALL LEDGER MODEL (RESTRICTED TO SUPERVISOR & CLAIMS MANAGER) ───
-class CustomerConversationModel(Base):
-    __tablename__ = "customer_conversations"
-
-    id = Column(String, primary_key=True) # e.g. CONV-9901
-    customer_id = Column(String, ForeignKey("customers.id"), nullable=False, index=True)
-    customer_name = Column(String, nullable=False)
-    agent_id = Column(String, nullable=False)
-    agent_name = Column(String, nullable=False)
-    team = Column(String, default="Team Alpha", index=True)
-    channel = Column(String, default="Voice Intake (STT)") # Voice Intake (STT), Text Chat
-    caller_sentiment = Column(String, default="neutral") # neutral, anxious, frustrated
-    transcript = Column(Text, nullable=False)
-    ai_copilot_response = Column(Text, nullable=False)
-    resolution_status = Column(String, default="Resolved")
-    timestamp = Column(String, default=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
 class PolicyChunkModel(Base):
     __tablename__ = "policy_chunks"

@@ -28,7 +28,7 @@ def test_support_request_data_model():
     requests = db.query(SupportRequestModel).filter(SupportRequestModel.customer_id == "CRM-101").all()
     assert len(requests) > 0, "CRM-101 should have at least 1 seeded support request."
     req = requests[0]
-    assert req.channel in ["text", "voice"]
+    assert req.channel == "text"
     assert len(req.messages) > 0, "Support request should have messages."
     db.close()
 

@@ -1,11 +1,9 @@
 import React, { useState, useEffect, useRef } from "react";
 import "./App.css";
-import { useVoiceIntake } from "./hooks/useVoiceIntake";
 import { API_URL } from "./config";
 import ClaimsPipelineBoard from "./components/ClaimsPipelineBoard";
 import AnalyticsDashboard from "./components/AnalyticsDashboard";
 import ApprovalDecisionModal from "./components/ApprovalDecisionModal";
-import EvidenceViewerModal from "./components/EvidenceViewerModal";
 
 // Feature flag for Evaluation tab
 const ADMIN_DEV = typeof window !== "undefined" && window.location.search.includes("admin_dev=1");
@@ -49,14 +47,19 @@ export default function App() {
   const [searchResults, setSearchResults] = useState(null);
   const [isSearching, setIsSearching] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState([]);
-  const [auditLogs, setAuditLogs] = useState([]);
   const [tickets, setTickets] = useState([]);
+  const [analyticsRefreshKey, setAnalyticsRefreshKey] = useState(0);
+  const [showNewTicketForm, setShowNewTicketForm] = useState(false);
+  const [newTicketCustomerId, setNewTicketCustomerId] = useState("CRM-101");
+  const [newTicketIssue, setNewTicketIssue] = useState("");
+  const [newTicketPriority, setNewTicketPriority] = useState("Normal");
+  const [isCreatingTicket, setIsCreatingTicket] = useState(false);
   const [kbClauses, setKbClauses] = useState([]);
   const [kbFilterQuery, setKbFilterQuery] = useState("");
   const [kbStats] = useState({ vector_database: "PostgreSQL + pgvector", total_embeddings: 107 });
   const [evalMetrics, setEvalMetrics] = useState([]);
   const [pipelineClaims, setPipelineClaims] = useState([]);
-  const [dashboardMetrics, setDashboardMetrics] = useState({
+  const [_dashboardMetrics, setDashboardMetrics] = useState({
     avg_latency: "1.2s",
     groundedness_rate: "96.4%",
     pending_approvals: 0,
@@ -65,24 +68,21 @@ export default function App() {
   const [dataStatus, setDataStatus] = useState("loading"); // "loading" | "ready" | "error"
   const [sseStatus, setSseStatus] = useState("offline"); // "connected" | "reconnecting" | "offline"
 
-  // Decision & Evidence Modals
+  // Approval Decision Modal
   const [approvalModalState, setApprovalModalState] = useState({
     isOpen: false,
     approval: null,
     type: "grant",
     isSubmitting: false
   });
-  const [evidenceModalState, setEvidenceModalState] = useState({
-    isOpen: false,
-    claim: null
-  });
 
-  // Centralized Call Ledger DB state (Restricted to Senior CSR & CSM)
-  const [conversations, setConversations] = useState([]);
-  const [selectedConversation, setSelectedConversation] = useState(null);
-  const [conversationSearchQuery, setConversationSearchQuery] = useState("");
+  // CSM Customer Records & Aspect Analysis state
+  const [recordSearchQuery, setRecordSearchQuery] = useState("");
+  const [recordRiskFilter, setRecordRiskFilter] = useState("all");
+  const [recordPolicyFilter, setRecordPolicyFilter] = useState("all");
+  const [inspectedCustomerRecord, setInspectedCustomerRecord] = useState(null);
 
-  // ─── CUSTOMER PORTAL STATE & VOICE INTAKE ───
+  // ─── CUSTOMER PORTAL STATE (TEXT-ONLY CONFIDENTIAL SESSIONS) ───
   const [appRealm, setAppRealm] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("realm") === "customer" || window.location.pathname.includes("portal")) return "customer";
@@ -97,19 +97,10 @@ export default function App() {
   const [portalTab, setPortalTab] = useState("submit"); // "submit" or "requests"
   const [portalRequests, setPortalRequests] = useState([]);
   const [selectedPortalRequest, setSelectedPortalRequest] = useState(null);
-  const [portalInputMode, setPortalInputMode] = useState("text"); // "text" or "voice"
   const [portalTextQuery, setPortalTextQuery] = useState("");
-  const [portalVoiceConfirmedQuery, setPortalVoiceConfirmedQuery] = useState("");
-  const [_portalVoiceConfirmed, setPortalVoiceConfirmed] = useState(false);
-
-  const voiceIntake = useVoiceIntake();
-
-  // Sync voice intake transcript to confirmation input box
-  useEffect(() => {
-    if (voiceIntake.transcript) {
-      setPortalVoiceConfirmedQuery(voiceIntake.transcript);
-    }
-  }, [voiceIntake.transcript]);
+  const [teamRecords, setTeamRecords] = useState([]);
+  const [teamRecordSearch, setTeamRecordSearch] = useState("");
+  const [teamRecordStatusFilter, setTeamRecordStatusFilter] = useState("all");
 
   const DEMO_CUSTOMERS = [
     { id: "CRM-101", name: "Rahul Verma", email: "rahul.verma@example.com", policy: "POL-NB-2026-9921", type: "Comprehensive Private Car Policy" },
@@ -151,7 +142,6 @@ export default function App() {
     setPortalRequests([]);
     setSelectedPortalRequest(null);
     setPortalTextQuery("");
-    setPortalVoiceConfirmedQuery("");
 
     try {
       const controller = new AbortController();
@@ -188,7 +178,6 @@ export default function App() {
     setPortalRequests([]);
     setSelectedPortalRequest(null);
     setPortalTextQuery("");
-    setPortalVoiceConfirmedQuery("");
 
     const form = e.target;
     const emailInput = form.email.value.trim().toLowerCase();
@@ -226,7 +215,6 @@ export default function App() {
     setPortalRequests([]);
     setSelectedPortalRequest(null);
     setPortalTextQuery("");
-    setPortalVoiceConfirmedQuery("");
     setPortalTab("submit");
     setAppRealm("landing");
   };
@@ -252,20 +240,17 @@ export default function App() {
 
   const handlePortalSubmitRequest = async (e) => {
     e.preventDefault();
-    const finalQuery = portalInputMode === "voice" ? portalVoiceConfirmedQuery : portalTextQuery;
+    const finalQuery = portalTextQuery;
 
     if (!finalQuery.trim()) {
-      showToast("❌ Please enter or dictate a query before submitting.");
+      showToast("❌ Please enter a query before submitting.");
       return;
     }
-
-    const channelType = portalInputMode === "voice" ? "voice" : "text";
 
     if (!portalAuth.customer) {
       showToast("❌ Please authenticate as a customer to submit requests.");
       return;
     }
-    const customerObj = portalAuth.customer;
 
     try {
       const res = await fetch(`${API_URL}/portal/requests`, {
@@ -274,7 +259,7 @@ export default function App() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${portalAuth.token || ""}`
         },
-        body: JSON.stringify({ query: finalQuery, channel: channelType })
+        body: JSON.stringify({ query: finalQuery, channel: "text" })
       });
 
       if (res.ok) {
@@ -289,9 +274,6 @@ export default function App() {
     }
 
     setPortalTextQuery("");
-    setPortalVoiceConfirmedQuery("");
-    setPortalVoiceConfirmed(false);
-    voiceIntake.resetTranscript();
     setPortalTab("requests");
   };
 
@@ -307,8 +289,6 @@ export default function App() {
   const [queryInput, setQueryInput] = useState("");
   const [autonomyEnabled, setAutonomyEnabled] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
-  const [isSpeaking, setIsSpeaking] = useState(false);
-  const [isListening, setIsListening] = useState(false);
   const [toastMessage, setToastMessage] = useState("");
   const [loginError, setLoginError] = useState("");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -344,20 +324,6 @@ export default function App() {
     fetchRealData();
   }, []);
 
-  useEffect(() => {
-    if (user.role !== "Support Agent") {
-      const qTeam = user.team ? `&team=${encodeURIComponent(user.team)}` : "";
-      fetch(`${API_URL}/conversations?user_role=${encodeURIComponent(user.role)}${qTeam}`, {
-        headers: user.token ? { "Authorization": `Bearer ${user.token}` } : {}
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (Array.isArray(data)) setConversations(data);
-        })
-        .catch(() => {});
-    }
-  }, [user.role, user.team, user.token]);
-
   const fetchRealData = async (tokenOverride) => {
     const activeToken = tokenOverride || user.token;
     setDataStatus("loading");
@@ -370,11 +336,10 @@ export default function App() {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 15000);
 
-      const [resC, resT, resA, resLog, resCl, resEv, resMetrics, resPipe] = await Promise.all([
+      const [resC, resT, resA, resCl, resEv, resMetrics, resPipe] = await Promise.all([
         fetch(`${API_URL}/crm`, { headers, signal: controller.signal }).catch(() => null),
         fetch(`${API_URL}/tickets`, { headers, signal: controller.signal }).catch(() => null),
         fetch(`${API_URL}/approvals`, { headers, signal: controller.signal }).catch(() => null),
-        fetch(`${API_URL}/audit-logs`, { headers, signal: controller.signal }).catch(() => null),
         fetch(`${API_URL}/kb/clauses`, { headers, signal: controller.signal }).catch(() => null),
         fetch(`${API_URL}/eval/metrics`, { headers, signal: controller.signal }).catch(() => null),
         fetch(`${API_URL}/metrics/dashboard`, { headers, signal: controller.signal }).catch(() => null),
@@ -389,18 +354,17 @@ export default function App() {
       }
       if (resT && resT.ok) setTickets(await resT.json());
       if (resA && resA.ok) setPendingApprovals(await resA.json());
-      if (resLog && resLog.ok) setAuditLogs(await resLog.json());
       if (resCl && resCl.ok) setKbClauses(await resCl.json());
       if (resEv && resEv.ok) setEvalMetrics(await resEv.json());
       if (resMetrics && resMetrics.ok) setDashboardMetrics(await resMetrics.json());
       if (resPipe && resPipe.ok) setPipelineClaims(await resPipe.json());
 
-      if (user.role !== "Support Agent") {
-        const qTeam = user.team ? `&team=${encodeURIComponent(user.team)}` : "";
-        const resConv = await fetch(`${API_URL}/conversations?user_role=${encodeURIComponent(user.role)}${qTeam}`, { headers }).catch(() => null);
-        if (resConv && resConv.ok) {
-          const dataConv = await resConv.json();
-          if (Array.isArray(dataConv)) setConversations(dataConv);
+      if (activeToken && user.role !== "Support Agent") {
+        const qTeam = user.team ? `?team=${encodeURIComponent(user.team)}` : "";
+        const resTeamRecs = await fetch(`${API_URL}/team/performance-records${qTeam}`, { headers }).catch(() => null);
+        if (resTeamRecs && resTeamRecs.ok) {
+          const recs = await resTeamRecs.json();
+          if (Array.isArray(recs)) setTeamRecords(recs);
         }
       }
 
@@ -455,7 +419,7 @@ export default function App() {
 
       // Default tab based on role abstraction
       if (staff.role === "Support Agent") setActiveTab("queue");
-      else if (staff.role === "Technical Support Specialist (Senior CSR)") setActiveTab("conversations");
+      else if (staff.role === "Technical Support Specialist (Senior CSR)") setActiveTab("analytics");
       else setActiveTab("dashboard");
 
       showToast(`Authenticated as ${staff.role} — ${staff.name} (${staff.team})`);
@@ -507,7 +471,7 @@ export default function App() {
       setIsAuthenticated(true);
 
       if (staff.role === "Support Agent") setActiveTab("queue");
-      else if (staff.role === "Technical Support Specialist (Senior CSR)") setActiveTab("conversations");
+      else if (staff.role === "Technical Support Specialist (Senior CSR)") setActiveTab("analytics");
       else setActiveTab("dashboard");
 
       showToast(`Authenticated as ${staff.role} — ${staff.name} (${staff.team})`);
@@ -584,8 +548,10 @@ export default function App() {
       eventSource.addEventListener("ticket_created", (e) => {
         try {
           const data = JSON.parse(e.data);
-          showToast(`🎫 New Ticket Created: ${data.id}`);
-          setTickets((prev) => [data, ...prev]);
+          showToast(`🎫 New Ticket Created: ${data.ticket_id || data.id || ""}`);
+          setTickets((prev) => [data, ...prev.filter(t => t.ticket_id !== data.ticket_id)]);
+          setTeamRecords((prev) => [data, ...prev.filter(t => t.ticket_id !== data.ticket_id)]);
+          setAnalyticsRefreshKey((k) => k + 1);
         } catch (err) {
           console.error("Error parsing ticket_created SSE:", err);
         }
@@ -594,10 +560,26 @@ export default function App() {
       eventSource.addEventListener("ticket_updated", (e) => {
         try {
           const data = JSON.parse(e.data);
-          setTickets((prev) => prev.map(t => t.id === data.id ? { ...t, ...data } : t));
+          setTickets((prev) => {
+            const exists = prev.some(t => t.ticket_id === data.ticket_id);
+            return exists
+              ? prev.map(t => t.ticket_id === data.ticket_id ? { ...t, ...data } : t)
+              : [data, ...prev];
+          });
+          setTeamRecords((prev) => {
+            const exists = prev.some(t => t.ticket_id === data.ticket_id);
+            return exists
+              ? prev.map(t => t.ticket_id === data.ticket_id ? { ...t, ...data } : t)
+              : [data, ...prev];
+          });
+          setAnalyticsRefreshKey((k) => k + 1);
         } catch (err) {
           console.error("Error parsing ticket_updated SSE:", err);
         }
+      });
+
+      eventSource.addEventListener("analytics_update", () => {
+        setAnalyticsRefreshKey((k) => k + 1);
       });
 
       eventSource.addEventListener("kpi_update", (e) => {
@@ -640,6 +622,74 @@ export default function App() {
       console.warn("Search error:", err);
     } finally {
       setIsSearching(false);
+    }
+  };
+
+  const handleCreateFreshTicket = async (e) => {
+    e.preventDefault();
+    if (!newTicketIssue.trim()) {
+      showToast("⚠️ Please enter an issue summary for the new ticket.");
+      return;
+    }
+    setIsCreatingTicket(true);
+    try {
+      const custMatch = customers.find(c => c.id === newTicketCustomerId);
+      const res = await fetch(`${API_URL}/tickets`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(user.token ? { "Authorization": `Bearer ${user.token}` } : {})
+        },
+        body: JSON.stringify({
+          customer_id: newTicketCustomerId,
+          customer_name: custMatch?.name,
+          policy_number: custMatch?.policy_number,
+          issue_type: newTicketIssue.trim(),
+          priority: newTicketPriority,
+          risk_tier: custMatch?.risk_tier || "Low",
+          status: "Active"
+        })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.ticket) {
+        setTickets(prev => [data.ticket, ...prev.filter(t => t.ticket_id !== data.ticket.ticket_id)]);
+        setTeamRecords(prev => [data.ticket, ...prev.filter(t => t.ticket_id !== data.ticket.ticket_id)]);
+        setAnalyticsRefreshKey(k => k + 1);
+      }
+      setNewTicketIssue("");
+      setShowNewTicketForm(false);
+      showToast(`🎫 Fresh Ticket ${data.ticket?.ticket_id || ""} saved to database!`);
+    } catch (err) {
+      showToast(`❌ Failed to create ticket: ${err.message}`);
+    } finally {
+      setIsCreatingTicket(false);
+    }
+  };
+
+  const handleUpdateTicketStatus = async (ticketId, nextStatus) => {
+    // Optimistic UI update
+    setTickets(prev => prev.map(t => t.ticket_id === ticketId ? { ...t, status: nextStatus } : t));
+    setTeamRecords(prev => prev.map(t => t.ticket_id === ticketId ? { ...t, status: nextStatus } : t));
+    try {
+      const res = await fetch(`${API_URL}/tickets/${ticketId}/status`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          ...(user.token ? { "Authorization": `Bearer ${user.token}` } : {})
+        },
+        body: JSON.stringify({ status: nextStatus })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.ticket) {
+        setTickets(prev => prev.map(t => t.ticket_id === ticketId ? data.ticket : t));
+        setTeamRecords(prev => prev.map(t => t.ticket_id === ticketId ? data.ticket : t));
+        setAnalyticsRefreshKey(k => k + 1);
+      }
+      showToast(`✅ Ticket ${ticketId} status updated to ${nextStatus}`);
+    } catch (err) {
+      showToast(`❌ Failed to update ticket status: ${err.message}`);
     }
   };
 
@@ -1082,82 +1132,18 @@ export default function App() {
 
   const canAccessTab = (tabName) => {
     if (user.role === "Customer Service Manager (CSM)") {
-      return ["dashboard", "pipeline", "analytics", "queue", "tickets", "approvals", "conversations", "kb", "audit", ...(ADMIN_DEV ? ["eval"] : [])].includes(tabName);
+      // CSM focuses on customer/claim/ticket records, customer multi-aspect analysis, CSM-only approvals, and KB
+      return ["dashboard", "pipeline", "analytics", "tickets", "approvals", "kb", ...(ADMIN_DEV ? ["eval"] : [])].includes(tabName);
     }
     if (user.role === "Technical Support Specialist (Senior CSR)") {
-      // Scoped view: Keep ONLY solved ticket history for their team and Analytics of team performance, remove everything else
-      return ["conversations", "analytics"].includes(tabName);
+      // Supervisor view: respective team performance through visualizations (analytics) and team records only
+      return ["analytics", "team-records"].includes(tabName);
     }
     if (user.role === "Support Agent") {
+      // Support Agent focuses on RAG, Agentic AI Copilot, Incoming Queue, and Tickets
       return ["copilot", "queue", "tickets"].includes(tabName);
     }
     return true;
-  };
-
-  // Voice Intake STT
-  const toggleListening = () => {
-    if (isListening) {
-      setIsListening(false);
-      showToast("Voice Intake stopped.");
-    } else if ("webkitSpeechRecognition" in window || "SpeechRecognition" in window) {
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      const recognition = new SpeechRecognition();
-      recognition.continuous = false;
-      recognition.interimResults = false;
-
-      recognition.onstart = () => {
-        setIsListening(true);
-        showToast("Listening customer audio... Speak into microphone.");
-      };
-
-      recognition.onresult = (event) => {
-        const transcript = event.results[0][0].transcript;
-        setQueryInput(transcript);
-        setIsListening(false);
-        showToast(`Voice transcribed: "${transcript.substring(0, 40)}..."`);
-      };
-
-      recognition.onerror = () => {
-        setIsListening(false);
-        setQueryInput("Can I claim zero depreciation on my bumper repair after a parking scrape?");
-        showToast("Voice transcribed sample query.");
-      };
-
-      recognition.start();
-    } else {
-      setIsListening(true);
-      showToast("Listening customer audio stream...");
-      setTimeout(() => {
-        setQueryInput("What is the deductible for my policy POL-NB-2026-9921?");
-        setIsListening(false);
-        showToast("Voice transcribed customer inquiry.");
-      }, 2500);
-    }
-  };
-
-  // Voice Playback TTS
-  const handleSpeakText = (text, sentiment = "neutral") => {
-    if (isSpeaking) {
-      window.speechSynthesis?.cancel();
-      setIsSpeaking(false);
-    } else if ("speechSynthesis" in window) {
-      const cleanText = text.replace(/\[\d+\]/g, "");
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-
-      if (sentiment === "anxious") {
-        utterance.rate = 1.05;
-        utterance.pitch = 1.1;
-      } else if (sentiment === "frustrated") {
-        utterance.rate = 0.95;
-        utterance.pitch = 0.95;
-      }
-
-      utterance.onend = () => setIsSpeaking(false);
-      setIsSpeaking(true);
-      window.speechSynthesis.speak(utterance);
-    } else {
-      showToast("Speech Synthesis playback not available.");
-    }
   };
 
   // Filter Customers for Search Input
@@ -1183,10 +1169,10 @@ export default function App() {
             <div className="gateway-card-icon">👤</div>
             <h2 className="gateway-card-title">Customer Self-Service Portal</h2>
             <p className="gateway-card-desc">
-              Dedicated portal for policyholders to submit text or voice support inquiries, review grounded policy citations, and view staff-approved responses.
+              Dedicated portal for policyholders to submit confidential support inquiries, review grounded policy citations, and view staff-approved responses.
             </p>
             <ul className="gateway-feature-list">
-              <li className="gateway-feature-item">✓ Text & Voice Intake (WebSpeech STT)</li>
+              <li className="gateway-feature-item">✓ Confidential &amp; Isolated Text Support Chat</li>
               <li className="gateway-feature-item">✓ Live PII Redaction Guardrails</li>
               <li className="gateway-feature-item">✓ Real-Time SSE Response Notifications</li>
             </ul>
@@ -1384,7 +1370,7 @@ export default function App() {
               </div>
               <h3 className="form-title" style={{ textAlign: "center" }}>Customer Sign-In</h3>
               <p className="form-subtitle" style={{ textAlign: "center", marginBottom: "24px" }}>
-                Access policy details, submit support inquiries via text or voice, and track real-time staff-approved answers.
+                Access policy details, submit confidential support inquiries, and track real-time staff-approved answers.
               </p>
 
               <form onSubmit={handlePortalCustomerLogin} className="enterprise-login-form">
@@ -1502,9 +1488,7 @@ export default function App() {
                         <span className="card-icon">📝</span> Submit a Customer Support Request
                       </div>
                       <div className="header-meta-chips">
-                        <span className={`meta-chip ${portalInputMode === 'voice' ? 'blue' : 'green'}`}>
-                          Channel: {portalInputMode === 'voice' ? '🎙️ Voice Intake (STT)' : '💬 Text Inquiry'}
-                        </span>
+                        <span className="meta-chip green">Channel: 💬 Text Inquiry</span>
                       </div>
                     </div>
 
@@ -1514,86 +1498,20 @@ export default function App() {
                       <span>Sensitive details (tax IDs, card numbers, phone numbers) are automatically redacted before LLM context ingestion.</span>
                     </div>
 
-                    {/* INPUT MODE TOGGLE BUTTONS */}
-                    <div style={{ display: "flex", gap: "12px", marginBottom: "24px" }}>
-                      <button
-                        type="button"
-                        className={`sub-nav-tab ${portalInputMode === "text" ? "active" : ""}`}
-                        onClick={() => setPortalInputMode("text")}
-                      >
-                        💬 Type Text Query
-                      </button>
-                      <button
-                        type="button"
-                        className={`sub-nav-tab ${portalInputMode === "voice" ? "active" : ""}`}
-                        onClick={() => setPortalInputMode("voice")}
-                      >
-                        🎙️ Speak Voice Inquiry (Dictation)
-                      </button>
-                    </div>
-
                     <form onSubmit={handlePortalSubmitRequest}>
-                      {portalInputMode === "text" ? (
-                        <div className="form-group" style={{ marginBottom: "24px" }}>
-                          <label>Inquiry Details (Policy coverage, claim status, deductibles, riders):</label>
-                          <textarea
-                            rows={6}
-                            value={portalTextQuery}
-                            onChange={(e) => setPortalTextQuery(e.target.value)}
-                            placeholder="Type your question regarding your policy or claim..."
-                            style={{ width: "100%", padding: "16px", fontSize: "1.05rem", borderRadius: "var(--radius-sm)", border: "1px solid var(--border-color)", backgroundColor: "var(--bg-surface)", color: "var(--text-main)" }}
-                          />
-                        </div>
-                      ) : (
-                        /* VOICE INTAKE STT MODE WITH CONFIRM-BEFORE-SUBMIT */
-                        <div style={{ display: "flex", flexDirection: "column", gap: "20px", marginBottom: "24px" }}>
-                          <div className="voice-hero-box" style={{ textAlign: "center", padding: "28px", backgroundColor: "var(--bg-subtle)", borderRadius: "var(--radius-md)", border: "1px solid var(--border-color)" }}>
-                            <h3>Voice Dictation Intake Studio</h3>
-                            <p className="text-subtle" style={{ margin: "8px 0 20px 0" }}>
-                              Speak into your microphone. Your speech is transcribed in real-time and placed in an editable confirmation step below.
-                            </p>
-
-                            <button
-                              type="button"
-                              className={`mic-record-btn large-mic-btn ${voiceIntake.isListening ? "listening" : ""}`}
-                              onClick={voiceIntake.isListening ? voiceIntake.stopListening : voiceIntake.startListening}
-                            >
-                              <span className="mic-icon large-mic-icon">{voiceIntake.isListening ? "🔴" : "🎙️"}</span>
-                              <span>{voiceIntake.isListening ? "Listening Customer Audio... Click to Stop" : "Start Live Voice Dictation"}</span>
-                            </button>
-                          </div>
-
-                          {/* LIVE TRANSCRIPTION PREVIEW STREAM */}
-                          {voiceIntake.isListening && (
-                            <div className="dictation-preview-box large-dictation-box">
-                              <span className="dictation-label">🎙️ Live Speech Stream Preview:</span>
-                              <p className="dictation-text large-dictation-text">
-                                {voiceIntake.interimTranscript || "Listening... Speak your insurance question into microphone."}
-                              </p>
-                            </div>
-                          )}
-
-                          {/* EDITABLE CONFIRM-BEFORE-SUBMIT CARD */}
-                          <div className="voice-confirm-card">
-                            <div className="voice-confirm-header">
-                              <span>⚠️ Step 2: Inspect & Confirm Voice Transcription</span>
-                            </div>
-                            <p style={{ fontSize: "0.9rem", color: "var(--semantic-amber)" }}>
-                              Inspect and edit your transcribed speech below before explicitly confirming and submitting your inquiry.
-                            </p>
-                            <textarea
-                              rows={4}
-                              className="voice-confirm-textarea"
-                              value={portalVoiceConfirmedQuery}
-                              onChange={(e) => setPortalVoiceConfirmedQuery(e.target.value)}
-                              placeholder="Transcribed voice inquiry will appear here for editable confirmation..."
-                            />
-                          </div>
-                        </div>
-                      )}
+                      <div className="form-group" style={{ marginBottom: "24px" }}>
+                        <label>Inquiry Details (Policy coverage, claim status, deductibles, riders):</label>
+                        <textarea
+                          rows={6}
+                          value={portalTextQuery}
+                          onChange={(e) => setPortalTextQuery(e.target.value)}
+                          placeholder="Type your question regarding your policy or claim..."
+                          style={{ width: "100%", padding: "16px", fontSize: "1.05rem", borderRadius: "var(--radius-sm)", border: "1px solid var(--border-color)", backgroundColor: "var(--bg-surface)", color: "var(--text-main)" }}
+                        />
+                      </div>
 
                       <button type="submit" className="login-btn" style={{ width: "fit-content", padding: "14px 32px" }}>
-                        Confirm & Submit Request ➔
+                        Submit Request ➔
                       </button>
                     </form>
                   </div>
@@ -1639,7 +1557,7 @@ export default function App() {
                                 <td>
                                   <span className="font-bold">{req.original_query.substring(0, 60)}{req.original_query.length > 60 ? "..." : ""}</span>
                                 </td>
-                                <td><span className="channel-chip">{req.channel === "voice" ? "🎙️ Voice Intake" : "💬 Text"}</span></td>
+                                <td><span className="channel-chip">💬 Text</span></td>
                                 <td>
                                   <span className={`status-badge ${req.status}`}>
                                     {req.status === "answered" ? "✓ ANSWERED" : req.status === "awaiting_approval" ? "🛡️ AWAITING APPROVAL" : req.status.toUpperCase()}
@@ -1807,7 +1725,22 @@ export default function App() {
                 <div style={{ marginBottom: "8px" }}>
                   <div style={{ fontSize: "0.75rem", fontWeight: 700, padding: "4px 8px", color: "var(--primary-brand)" }}>Customers ({searchResults.customers.length})</div>
                   {searchResults.customers.map(cust => (
-                    <div key={cust.id} onClick={() => { setSelectedCustomer(cust); setActiveTab("copilot"); setSearchResults(null); }} style={{ padding: "6px 8px", cursor: "pointer", borderRadius: "4px", fontSize: "0.82rem" }} className="search-result-item">
+                    <div
+                      key={cust.id}
+                      onClick={() => {
+                        const fullMatch = customers.find(c => c.id === cust.id) || cust;
+                        setSelectedCustomer(fullMatch);
+                        if (canAccessTab("copilot")) {
+                          setActiveTab("copilot");
+                        } else {
+                          setInspectedCustomerRecord(fullMatch);
+                          setActiveTab("dashboard");
+                        }
+                        setSearchResults(null);
+                      }}
+                      style={{ padding: "6px 8px", cursor: "pointer", borderRadius: "4px", fontSize: "0.82rem" }}
+                      className="search-result-item"
+                    >
                       <strong>{cust.name}</strong> ({cust.id}) • Policy: {cust.policy_number}
                     </div>
                   ))}
@@ -1907,6 +1840,17 @@ export default function App() {
               </button>
             )}
 
+            {canAccessTab("team-records") && (
+              <button
+                className={`nav-item ${activeTab === "team-records" ? "active" : ""}`}
+                onClick={() => setActiveTab("team-records")}
+              >
+                <span className="nav-icon">📋</span>
+                <span className="nav-label">Team Records</span>
+                <span className="nav-pill restricted">{user.team || "Tier 2"}</span>
+              </button>
+            )}
+
             {canAccessTab("copilot") && (
               <button
                 className={`nav-item ${activeTab === "copilot" ? "active" : ""}`}
@@ -1957,21 +1901,6 @@ export default function App() {
               </button>
             )}
 
-            {canAccessTab("conversations") && (
-              <button
-                className={`nav-item ${activeTab === "conversations" ? "active" : ""}`}
-                onClick={() => setActiveTab("conversations")}
-              >
-                <span className="nav-icon">📞</span>
-                <span className="nav-label">
-                  {user.role === "Technical Support Specialist (Senior CSR)" ? "Team Solved Tickets" : "Call Ledger DB"}
-                </span>
-                <span className="nav-pill restricted">
-                  {user.role === "Technical Support Specialist (Senior CSR)" ? (user.team || "Tier 2") : "Tier 1-2"}
-                </span>
-              </button>
-            )}
-
             {canAccessTab("kb") && (
               <button
                 className={`nav-item ${activeTab === "kb" ? "active" : ""}`}
@@ -1979,16 +1908,6 @@ export default function App() {
               >
                 <span className="nav-icon">📚</span>
                 <span className="nav-label">Knowledge Base</span>
-              </button>
-            )}
-
-            {canAccessTab("audit") && (
-              <button
-                className={`nav-item ${activeTab === "audit" ? "active" : ""}`}
-                onClick={() => setActiveTab("audit")}
-              >
-                <span className="nav-icon">📜</span>
-                <span className="nav-label">Audit Log</span>
               </button>
             )}
 
@@ -2049,13 +1968,6 @@ export default function App() {
                     onClick={() => setCopilotSubTab("crm")}
                   >
                     👤 Customer Profile & CRM
-                  </button>
-
-                  <button
-                    className={`sub-nav-tab ${copilotSubTab === "voice" ? "active" : ""}`}
-                    onClick={() => setCopilotSubTab("voice")}
-                  >
-                    🎙️ Voice Intake Studio
                   </button>
 
                   <button
@@ -2139,7 +2051,7 @@ export default function App() {
                                         className="hitl-btn approve"
                                         onClick={() => handleHITLAction(msg.id, "approve")}
                                       >
-                                        ✓ Approve & Execute ({msg.hitlCard.required_role || "Senior CSR/CSM"})
+                                        ✓ Approve & Execute ({msg.hitlCard.required_role || "Customer Service Manager (CSM)"})
                                       </button>
                                       <button
                                         className="hitl-btn reject"
@@ -2155,16 +2067,6 @@ export default function App() {
                                   )}
                                 </div>
                               </div>
-                            )}
-
-                            {msg.sender === "agent" && (
-                              <button
-                                className="tts-read-btn"
-                                onClick={() => handleSpeakText(msg.text, msg.sentiment)}
-                                title="Read Aloud with Customer Mood Adaptation"
-                              >
-                                🔊 {isSpeaking ? "Stop Voice Playback" : `Speak Response (Mood: ${msg.sentiment || 'neutral'})`}
-                              </button>
                             )}
                           </div>
                         </div>
@@ -2272,60 +2174,7 @@ export default function App() {
                 </div>
               )}
 
-              {/* VIEW MODE 3: VOICE */}
-              {copilotSubTab === "voice" && (
-                <div className="spacious-card-container">
-                  <div className="workspace-card voice-card full-focus-card">
-                    <div className="card-header">
-                      <div className="card-title">
-                        <span className="card-icon">🎙️</span> Voice Communication Studio — Customer Intake
-                      </div>
-                      <span className="live-status-indicator large-indicator">● WebSpeech STT + AI Mood Playback Active</span>
-                    </div>
-
-                    <div className="card-body spacious-body">
-                      <div className="voice-hero-box">
-                        <h3>Customer Caller Intake & Dictation</h3>
-                        <p>Customer queries are spoken into the microphone and transcribed into the agent pipeline.</p>
-
-                        <button
-                          className={`mic-record-btn large-mic-btn ${isListening ? "listening" : ""}`}
-                          onClick={toggleListening}
-                        >
-                          <span className="mic-icon large-mic-icon">{isListening ? "🔴" : "🎙️"}</span>
-                          <span>{isListening ? "Listening Customer Speech..." : "Start Live Customer Voice Intake"}</span>
-                        </button>
-                      </div>
-
-                      <div className="dictation-preview-box large-dictation-box">
-                        <span className="dictation-label">Real-Time Caller Transcript Stream:</span>
-                        <p className="dictation-text large-dictation-text">
-                          {isListening
-                            ? "🎙️ Transcribing caller speech stream in real-time... Keywords detected: bumper damage, zero depreciation claim..."
-                            : "Microphone on standby. Click the intake button above to start transcribing caller voice inquiries."}
-                        </p>
-                      </div>
-
-                      <div className="autonomy-toggle-row spacious-toggle-row">
-                        <div className="toggle-info">
-                          <span className="toggle-title large-title">Copilot Autonomous Mode</span>
-                          <span className="toggle-desc">Auto-executes safe draft replies; automatically triggers HITL interrupts for claims payouts exceeding $1,000.</span>
-                        </div>
-                        <label className="switch large-switch">
-                          <input
-                            type="checkbox"
-                            checked={autonomyEnabled}
-                            onChange={(e) => setAutonomyEnabled(e.target.checked)}
-                          />
-                          <span className="slider round"></span>
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* VIEW MODE 4: GRID */}
+              {/* VIEW MODE 3: GRID */}
               {copilotSubTab === "grid" && selectedCustomer && (
                 <div className="workspace-cards-grid split-grid-view">
                   <div className="workspace-card crm-card">
@@ -2341,17 +2190,6 @@ export default function App() {
                         <span className="meta-label">Policy</span>
                         <span className="meta-value mono">{selectedCustomer.policy_number}</span>
                       </div>
-                    </div>
-                  </div>
-
-                  <div className="workspace-card voice-card">
-                    <div className="card-header">
-                      <div className="card-title"><span className="card-icon">🎙️</span> Voice Studio</div>
-                    </div>
-                    <div className="card-body">
-                      <button className={`mic-record-btn ${isListening ? "listening" : ""}`} onClick={toggleListening}>
-                        {isListening ? "🔴 Listening..." : "🎙️ Start Voice Intake"}
-                      </button>
                     </div>
                   </div>
 
@@ -2412,12 +2250,22 @@ export default function App() {
             </div>
           )}
 
-          {/* PAGE 2: DASHBOARD */}
+          {/* PAGE 2: DASHBOARD — RECORDS & CUSTOMER MULTI-ASPECT OVERVIEW */}
           {activeTab === "dashboard" && (
             <div className="page-container dashboard-page">
-              <div className="page-header">
-                <h2>Executive Support & Copilot Dashboard ({user.role} View)</h2>
-                <p>Real-time analytics across multi-agent dispatches and claim deflection.</p>
+              <div className="page-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: "12px" }}>
+                <div>
+                  <h2>Customer Records &amp; Portfolio Dashboard ({user.role} View)</h2>
+                  <p>Centralized policyholder records, premium &amp; risk aspects, claims status, and CSM-only settlement approvals.</p>
+                </div>
+                <button
+                  type="button"
+                  className="table-action-btn"
+                  onClick={() => setActiveTab("analytics")}
+                  style={{ padding: "8px 16px", fontWeight: 600 }}
+                >
+                  📈 Open Customer Analytics ➔
+                </button>
               </div>
 
               {/* Data Status Banner if error */}
@@ -2433,29 +2281,33 @@ export default function App() {
               <div className="kpi-cards-grid">
                 <div className="kpi-card">
                   <div className="kpi-top">
-                    <span className="kpi-title">Active Claims</span>
-                    <span className="kpi-icon">📋</span>
+                    <span className="kpi-title">Policyholder Records</span>
+                    <span className="kpi-icon">👥</span>
                   </div>
-                  <div className="kpi-value">{pipelineClaims.length || dashboardMetrics.open_claims || 0}</div>
-                  <span className="kpi-trend positive">Live pipeline tracking</span>
+                  <div className="kpi-value">{customers.length}</div>
+                  <span className="kpi-trend positive">Active &amp; monitored accounts</span>
                 </div>
 
                 <div className="kpi-card">
                   <div className="kpi-top">
-                    <span className="kpi-title">Avg Latency</span>
-                    <span className="kpi-icon">⚡</span>
+                    <span className="kpi-title">High Risk Customers</span>
+                    <span className="kpi-icon">⚠️</span>
                   </div>
-                  <div className="kpi-value">{dashboardMetrics.avg_latency || "1.2s"}</div>
-                  <span className="kpi-trend positive">Optimized RAG latency</span>
+                  <div className="kpi-value">{customers.filter(c => (c.risk_tier || "").toLowerCase() === "high").length}</div>
+                  <span className="kpi-trend">Priority risk segment</span>
                 </div>
 
                 <div className="kpi-card">
                   <div className="kpi-top">
-                    <span className="kpi-title">Groundedness Rate</span>
-                    <span className="kpi-icon">🎯</span>
+                    <span className="kpi-title">Total Annual Premium</span>
+                    <span className="kpi-icon">💼</span>
                   </div>
-                  <div className="kpi-value">{dashboardMetrics.groundedness_rate || "96.4%"}</div>
-                  <span className="kpi-trend positive">≥85% target satisfied</span>
+                  <div className="kpi-value">
+                    {new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(
+                      customers.reduce((sum, c) => sum + (Number(c.premium) || 0), 0)
+                    )}
+                  </div>
+                  <span className="kpi-trend positive">Live portfolio value</span>
                 </div>
 
                 <div className="kpi-card">
@@ -2464,9 +2316,213 @@ export default function App() {
                     <span className="kpi-icon">🛡️</span>
                   </div>
                   <div className="kpi-value warning">{pendingApprovals.length}</div>
-                  <span className="kpi-trend">Requires RBAC Level 1/2</span>
+                  <span className="kpi-trend">Requires CSM Approval</span>
                 </div>
               </div>
+
+              {/* CUSTOMER RECORDS & MULTI-ASPECT EXPLORER */}
+              <div style={{ marginTop: "28px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: "1.1rem" }}>Customer Records Directory</h3>
+                    <span style={{ fontSize: "0.84rem", color: "var(--text-subtle)" }}>
+                      Filter policyholders by risk tier or policy type and inspect all customer aspects.
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+                    <input
+                      type="text"
+                      placeholder="Search name, CRM ID, policy #..."
+                      value={recordSearchQuery}
+                      onChange={(e) => setRecordSearchQuery(e.target.value)}
+                      style={{
+                        padding: "8px 12px",
+                        borderRadius: "8px",
+                        border: "1px solid var(--border-color)",
+                        backgroundColor: "var(--bg-surface)",
+                        color: "var(--text-main)",
+                        fontSize: "0.85rem",
+                        minWidth: "220px"
+                      }}
+                    />
+                    <select
+                      value={recordRiskFilter}
+                      onChange={(e) => setRecordRiskFilter(e.target.value)}
+                      style={{
+                        padding: "8px 10px",
+                        borderRadius: "8px",
+                        border: "1px solid var(--border-color)",
+                        backgroundColor: "var(--bg-surface)",
+                        color: "var(--text-main)",
+                        fontSize: "0.85rem"
+                      }}
+                    >
+                      <option value="all">All Risk Tiers</option>
+                      <option value="Low">Low Risk</option>
+                      <option value="Medium">Medium Risk</option>
+                      <option value="High">High Risk</option>
+                    </select>
+                    <select
+                      value={recordPolicyFilter}
+                      onChange={(e) => setRecordPolicyFilter(e.target.value)}
+                      style={{
+                        padding: "8px 10px",
+                        borderRadius: "8px",
+                        border: "1px solid var(--border-color)",
+                        backgroundColor: "var(--bg-surface)",
+                        color: "var(--text-main)",
+                        fontSize: "0.85rem"
+                      }}
+                    >
+                      <option value="all">All Policy Types</option>
+                      {[...new Set(customers.map(c => c.policy_type).filter(Boolean))].map(pt => (
+                        <option key={pt} value={pt}>{pt}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="table-wrapper">
+                  <table className="enterprise-table">
+                    <thead>
+                      <tr>
+                        <th>CRM ID</th>
+                        <th>Customer</th>
+                        <th>Policy Number</th>
+                        <th>Policy Type</th>
+                        <th>Annual Premium</th>
+                        <th>Risk Tier</th>
+                        <th>Claims</th>
+                        <th>Status</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {customers
+                        .filter((c) => {
+                          if (recordRiskFilter !== "all" && c.risk_tier !== recordRiskFilter) return false;
+                          if (recordPolicyFilter !== "all" && c.policy_type !== recordPolicyFilter) return false;
+                          if (!recordSearchQuery.trim()) return true;
+                          const q = recordSearchQuery.toLowerCase();
+                          return (
+                            (c.id || "").toLowerCase().includes(q) ||
+                            (c.name || "").toLowerCase().includes(q) ||
+                            (c.email || "").toLowerCase().includes(q) ||
+                            (c.policy_number || "").toLowerCase().includes(q) ||
+                            (c.policy_type || "").toLowerCase().includes(q)
+                          );
+                        })
+                        .slice(0, 50)
+                        .map((cust) => (
+                          <tr key={cust.id}>
+                            <td className="mono font-bold">{cust.id}</td>
+                            <td>
+                              <div className="table-cust-cell">
+                                <span className="font-bold">{cust.name}</span>
+                                <span className="sub-text">{cust.email}</span>
+                              </div>
+                            </td>
+                            <td className="mono">{cust.policy_number}</td>
+                            <td>{cust.policy_type}</td>
+                            <td className="mono font-bold">
+                              {new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(cust.premium || 0)}
+                            </td>
+                            <td>
+                              <span className={`risk-badge risk-${(cust.risk_tier || "low").toLowerCase()}`}>
+                                {cust.risk_tier} Risk
+                              </span>
+                            </td>
+                            <td className="mono">{cust.claims_history ? cust.claims_history.length : 0}</td>
+                            <td><span className="status-pill active">{cust.status || "Active"}</span></td>
+                            <td>
+                              <button
+                                type="button"
+                                className="table-action-btn"
+                                onClick={() => setInspectedCustomerRecord(cust)}
+                              >
+                                Inspect Aspects ➔
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* CUSTOMER MULTI-ASPECT INSPECTOR DRAWER */}
+              {inspectedCustomerRecord && (
+                <div className="citation-drawer-overlay" onClick={() => setInspectedCustomerRecord(null)}>
+                  <div className="citation-drawer-panel wide-drawer" onClick={(e) => e.stopPropagation()}>
+                    <div className="drawer-header">
+                      <h3>Customer Aspects Profile — {inspectedCustomerRecord.name} ({inspectedCustomerRecord.id})</h3>
+                      <button className="close-drawer-btn" onClick={() => setInspectedCustomerRecord(null)}>✕</button>
+                    </div>
+                    <div className="drawer-body">
+                      <div className="drawer-meta-grid">
+                        <div className="drawer-meta-item">
+                          <span className="drawer-label">Policy Number</span>
+                          <span className="drawer-value mono font-bold">{inspectedCustomerRecord.policy_number}</span>
+                        </div>
+                        <div className="drawer-meta-item">
+                          <span className="drawer-label">Policy Type</span>
+                          <span className="drawer-value">{inspectedCustomerRecord.policy_type}</span>
+                        </div>
+                        <div className="drawer-meta-item">
+                          <span className="drawer-label">Annual Premium</span>
+                          <span className="drawer-value font-bold">
+                            {new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(inspectedCustomerRecord.premium || 0)}
+                          </span>
+                        </div>
+                        <div className="drawer-meta-item">
+                          <span className="drawer-label">Risk Aspect</span>
+                          <span className="drawer-value">
+                            <span className={`risk-badge risk-${(inspectedCustomerRecord.risk_tier || "low").toLowerCase()}`}>
+                              {inspectedCustomerRecord.risk_tier} Risk
+                            </span>
+                          </span>
+                        </div>
+                        <div className="drawer-meta-item">
+                          <span className="drawer-label">Email</span>
+                          <span className="drawer-value">{inspectedCustomerRecord.email}</span>
+                        </div>
+                        <div className="drawer-meta-item">
+                          <span className="drawer-label">Phone</span>
+                          <span className="drawer-value mono">{inspectedCustomerRecord.phone}</span>
+                        </div>
+                      </div>
+
+                      <div className="passage-content-box" style={{ marginTop: "16px" }}>
+                        <span className="passage-title">Policy Coverage &amp; Riders</span>
+                        <p className="passage-text">{inspectedCustomerRecord.coverage_details || "Standard comprehensive motor coverage."}</p>
+                      </div>
+
+                      <div className="passage-content-box" style={{ marginTop: "16px" }}>
+                        <span className="passage-title">
+                          Claims History ({inspectedCustomerRecord.claims_history ? inspectedCustomerRecord.claims_history.length : 0})
+                        </span>
+                        {(!inspectedCustomerRecord.claims_history || inspectedCustomerRecord.claims_history.length === 0) ? (
+                          <p className="passage-text">No prior claims recorded on this account.</p>
+                        ) : (
+                          inspectedCustomerRecord.claims_history.map((clm) => (
+                            <div key={clm.claim_id} className="claim-history-card" style={{ marginTop: "8px" }}>
+                              <div className="claim-top">
+                                <span className="claim-id mono">{clm.claim_id}</span>
+                                <span className="claim-status-tag">{clm.status}</span>
+                              </div>
+                              <div className="claim-details-row">
+                                <span><strong>Date:</strong> {clm.date}</span>
+                                <span><strong>Amount:</strong> {new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(clm.amount || 0)}</span>
+                                <span><strong>Reason:</strong> {clm.reason}</span>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -2480,7 +2536,6 @@ export default function App() {
               <ClaimsPipelineBoard
                 pipeline={pipelineClaims}
                 onMoveStage={handleMovePipelineStage}
-                onOpenEvidence={(c) => setEvidenceModalState({ isOpen: true, claim: c })}
                 currentUserRole={user.role}
               />
             </div>
@@ -2495,24 +2550,198 @@ export default function App() {
                 userRole={user.role}
                 userTeam={user.team}
                 userName={user.name}
+                refreshTrigger={analyticsRefreshKey}
               />
+            </div>
+          )}
+
+          {/* PAGE: SENIOR CSR TEAM PERFORMANCE RECORDS (NO CALL RECORDS / TEXT TICKETS ONLY) */}
+          {activeTab === "team-records" && (
+            <div className="page-container">
+              <div className="page-header">
+                <h2>{user.team || "Team Alpha"} — Team Performance Records ({
+                  teamRecords.filter(t => !user.team || t.team === user.team).length
+                } Tickets)</h2>
+                <p>Performance records for support tickets handled by Level 3 specialists on {user.team || "your team"} (supervised by {user.name}). Cross-team data is restricted.</p>
+              </div>
+
+              <div className="conversations-filter-bar" style={{ display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "center", marginBottom: "18px" }}>
+                <div className="global-search-bar flex-1">
+                  <span className="search-icon">🔍</span>
+                  <input
+                    type="text"
+                    placeholder="Search by Ticket ID, specialist name, customer, or policy..."
+                    value={teamRecordSearch}
+                    onChange={(e) => setTeamRecordSearch(e.target.value)}
+                  />
+                </div>
+                <select
+                  value={teamRecordStatusFilter}
+                  onChange={(e) => setTeamRecordStatusFilter(e.target.value)}
+                  style={{
+                    padding: "8px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid var(--border-color)",
+                    backgroundColor: "var(--bg-surface)",
+                    color: "var(--text-main)",
+                    fontSize: "0.85rem",
+                    fontWeight: 600
+                  }}
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="Resolved">Resolved</option>
+                  <option value="Under Review">Under Review</option>
+                  <option value="Active">Active</option>
+                  <option value="Closed">Closed</option>
+                </select>
+                <span className="records-count-chip">
+                  🛡️ {user.team || "Team Alpha"} Scoped
+                </span>
+              </div>
+
+              <div className="table-wrapper">
+                <table className="enterprise-table">
+                  <thead>
+                    <tr>
+                      <th>Ticket ID</th>
+                      <th>Assigned Specialist</th>
+                      <th>Team</th>
+                      <th>Customer</th>
+                      <th>Policy Number</th>
+                      <th>Issue Category</th>
+                      <th>Priority</th>
+                      <th>Risk Tier</th>
+                      <th>Status</th>
+                      <th>Created At</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {teamRecords
+                      .filter((rec) => {
+                        if (user.team && rec.team && rec.team !== user.team) return false;
+                        if (teamRecordStatusFilter !== "all" && rec.status !== teamRecordStatusFilter) return false;
+                        if (!teamRecordSearch.trim()) return true;
+                        const q = teamRecordSearch.toLowerCase();
+                        return (
+                          (rec.ticket_id || "").toLowerCase().includes(q) ||
+                          (rec.assigned_agent || "").toLowerCase().includes(q) ||
+                          (rec.customer_name || "").toLowerCase().includes(q) ||
+                          (rec.policy_number || "").toLowerCase().includes(q) ||
+                          (rec.issue_type || "").toLowerCase().includes(q)
+                        );
+                      })
+                      .map((rec) => (
+                        <tr key={rec.ticket_id}>
+                          <td className="mono font-bold">{rec.ticket_id}</td>
+                          <td className="font-bold">{rec.assigned_agent}</td>
+                          <td><span className="channel-chip">{rec.team}</span></td>
+                          <td>
+                            <div className="table-cust-cell">
+                              <span className="font-bold">{rec.customer_name}</span>
+                              <span className="sub-text">{rec.customer_id}</span>
+                            </div>
+                          </td>
+                          <td className="mono">{rec.policy_number}</td>
+                          <td>{rec.issue_type}</td>
+                          <td>
+                            <span className={`priority-badge priority-${rec.priority === 'High Priority' ? 'high' : 'normal'}`}>
+                              {rec.priority}
+                            </span>
+                          </td>
+                          <td>
+                            <span className={`risk-badge risk-${(rec.risk_tier || "low").toLowerCase()}`}>
+                              {rec.risk_tier} Risk
+                            </span>
+                          </td>
+                          <td><span className="status-pill active">{rec.status}</span></td>
+                          <td className="mono text-sm">{rec.created_at}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
           {/* PAGE 3: TICKETS */}
           {activeTab === "tickets" && (
             <div className="page-container">
-              <div className="page-header">
-                <h2>Active Customer Tickets ({tickets.length} Records)</h2>
-                <p>Filterable pipeline of customer inquiries across voice and text channels.</p>
+              <div className="page-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "16px", flexWrap: "wrap" }}>
+                <div>
+                  <h2>Live Customer Tickets ({tickets.length} Records)</h2>
+                  <p>Dynamic customer support tickets persisted in database with real-time status synchronization.</p>
+                </div>
+                <button
+                  className="btn-primary"
+                  onClick={() => setShowNewTicketForm((prev) => !prev)}
+                  style={{ whiteSpace: "nowrap" }}
+                >
+                  {showNewTicketForm ? "Cancel" : "+ Create Fresh Ticket"}
+                </button>
               </div>
+
+              {showNewTicketForm && (
+                <form
+                  onSubmit={handleCreateFreshTicket}
+                  style={{
+                    background: "var(--card-bg, #ffffff)",
+                    border: "1px solid var(--border-color)",
+                    borderRadius: "10px",
+                    padding: "16px",
+                    marginBottom: "18px",
+                    display: "grid",
+                    gridTemplateColumns: "1.2fr 2fr 0.9fr auto",
+                    gap: "12px",
+                    alignItems: "end"
+                  }}
+                >
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 700, marginBottom: "6px" }}>Customer</label>
+                    <select
+                      value={newTicketCustomerId}
+                      onChange={(e) => setNewTicketCustomerId(e.target.value)}
+                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid var(--border-color)" }}
+                    >
+                      {(customers.length > 0 ? customers.slice(0, 15) : DEMO_CUSTOMERS).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 700, marginBottom: "6px" }}>Issue Summary</label>
+                    <input
+                      type="text"
+                      placeholder="e.g., Engine hydro-lock claim review or policy endorsement..."
+                      value={newTicketIssue}
+                      onChange={(e) => setNewTicketIssue(e.target.value)}
+                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid var(--border-color)" }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 700, marginBottom: "6px" }}>Priority</label>
+                    <select
+                      value={newTicketPriority}
+                      onChange={(e) => setNewTicketPriority(e.target.value)}
+                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid var(--border-color)" }}
+                    >
+                      <option value="Normal">Normal</option>
+                      <option value="High Priority">High Priority</option>
+                    </select>
+                  </div>
+                  <button type="submit" className="btn-primary" disabled={isCreatingTicket}>
+                    {isCreatingTicket ? "Saving..." : "Save Ticket"}
+                  </button>
+                </form>
+              )}
 
               {tickets.length === 0 ? (
                 <div style={{ padding: "48px 24px", textAlign: "center", background: "var(--card-bg)", borderRadius: "10px", border: "1px dashed var(--border-color)", margin: "20px 0" }}>
                   <div style={{ fontSize: "42px", marginBottom: "12px" }}>🎟️</div>
                   <h3 style={{ color: "var(--text-main)", marginBottom: "8px", fontSize: "18px" }}>No Active Customer Tickets</h3>
                   <p style={{ color: "var(--text-sub)", fontSize: "14px", maxWidth: "550px", margin: "0 auto 16px auto", lineHeight: "1.5" }}>
-                    All static fake pre-seeded tickets have been cleared. When a customer submits an inquiry from the Customer Portal or it enters the Staff Approval pipeline, a real ticket with live status tracking (Active → Under Review → Resolved) will automatically be generated and saved in history here.
+                    Submit a Customer Portal inquiry or click &quot;+ Create Fresh Ticket&quot; to log a live database-backed ticket with dynamic status tracking.
                   </p>
                 </div>
               ) : (
@@ -2524,9 +2753,10 @@ export default function App() {
                         <th>Customer Name</th>
                         <th>Policy No</th>
                         <th>Issue Type</th>
+                        <th>Team / Agent</th>
                         <th>Priority</th>
                         <th>Risk Tier</th>
-                        <th>Status</th>
+                        <th>Status (Live)</th>
                         <th>Action</th>
                       </tr>
                     </thead>
@@ -2538,28 +2768,82 @@ export default function App() {
                           <td className="mono">{t.policy_number}</td>
                           <td>{t.issue_type}</td>
                           <td>
+                            <div className="table-cust-cell">
+                              <span className="font-bold">{t.assigned_agent || "Sarah Jenkins"}</span>
+                              <span className="sub-text">{t.team || "Team Alpha"}</span>
+                            </div>
+                          </td>
+                          <td>
                             <span className={`priority-badge priority-${t.priority === 'High Priority' ? 'high' : 'normal'}`}>
                               {t.priority}
                             </span>
                           </td>
                           <td>
-                            <span className={`risk-badge risk-${t.risk_tier.toLowerCase()}`}>
-                              {t.risk_tier} Risk
+                            <span className={`risk-badge risk-${(t.risk_tier || "low").toLowerCase()}`}>
+                              {t.risk_tier || "Low"} Risk
                             </span>
                           </td>
-                          <td><span className="status-pill active">{t.status}</span></td>
                           <td>
-                            <button
-                              className="table-action-btn"
-                              onClick={() => {
-                                const match = customers.find((c) => c.id === t.customer_id);
-                                if (match) setSelectedCustomer(match);
-                                setCopilotSubTab("chat");
-                                setActiveTab("copilot");
+                            <select
+                              value={t.status || "Active"}
+                              onChange={(e) => handleUpdateTicketStatus(t.ticket_id, e.target.value)}
+                              aria-label={`Update status for ${t.ticket_id}`}
+                              style={{
+                                padding: "5px 10px",
+                                borderRadius: "999px",
+                                border: "1px solid var(--border-color)",
+                                fontSize: "0.78rem",
+                                fontWeight: 700,
+                                backgroundColor:
+                                  t.status === "Resolved"
+                                    ? "#dcfce7"
+                                    : t.status === "Under Review"
+                                    ? "#fef3c7"
+                                    : t.status === "Closed"
+                                    ? "#f1f5f9"
+                                    : "#dbeafe",
+                                color:
+                                  t.status === "Resolved"
+                                    ? "#166534"
+                                    : t.status === "Under Review"
+                                    ? "#92400e"
+                                    : t.status === "Closed"
+                                    ? "#475569"
+                                    : "#1e40af",
+                                cursor: "pointer"
                               }}
                             >
-                              Open Copilot ➔
-                            </button>
+                              <option value="Active">Active</option>
+                              <option value="Under Review">Under Review</option>
+                              <option value="Resolved">Resolved</option>
+                              <option value="Closed">Closed</option>
+                            </select>
+                          </td>
+                          <td>
+                            {canAccessTab("copilot") ? (
+                              <button
+                                className="table-action-btn"
+                                onClick={() => {
+                                  const match = customers.find((c) => c.id === t.customer_id);
+                                  if (match) setSelectedCustomer(match);
+                                  setCopilotSubTab("chat");
+                                  setActiveTab("copilot");
+                                }}
+                              >
+                                Open Copilot ➔
+                              </button>
+                            ) : (
+                              <button
+                                className="table-action-btn"
+                                onClick={() => {
+                                  const match = customers.find((c) => c.id === t.customer_id);
+                                  if (match) setInspectedCustomerRecord(match);
+                                  setActiveTab("dashboard");
+                                }}
+                              >
+                                Inspect Customer ➔
+                              </button>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -2574,8 +2858,8 @@ export default function App() {
           {activeTab === "approvals" && (
             <div className="page-container">
               <div className="page-header">
-                <h2>Human-in-the-Loop Approval Queue ({user.role} Authorized)</h2>
-                <p>Level 1: Senior CSR (&lt; ₹1,00,000) | Level 2: CSM Only (≥ ₹1,00,000). Dual approval required above ₹5,00,000.</p>
+                <h2>Human-in-the-Loop Claim Approvals ({user.role} Only)</h2>
+                <p>Claim settlements are authorized strictly by Customer Service Manager (CSM) only. Dual CSM approval required above ₹5,00,000.</p>
               </div>
 
               {pendingApprovals.length === 0 ? (
@@ -2593,7 +2877,7 @@ export default function App() {
                           <span className="appr-id mono">{appr.id}</span>
                           <span className="appr-type">{appr.action_type}</span>
                           <span className="rbac-level-badge">
-                            {Number(appr.amount || appr.claim_amount || 0) >= 100000 ? "Level 2 (CSM Only)" : "Level 1 (Senior CSR / CSM)"}
+                            {Number(appr.amount || appr.claim_amount || 0) >= 500000 ? "Dual CSM Approval (≥ ₹5L)" : "CSM Approval Only"}
                           </span>
                         </div>
                         <span className={`risk-badge risk-${(appr.risk_tier || "Low").toLowerCase().split(" ")[0]}`}>
@@ -2611,14 +2895,6 @@ export default function App() {
                       </div>
 
                       <div className="approval-card-actions" style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
-                        <button
-                          type="button"
-                          className="table-action-btn"
-                          style={{ padding: "8px 14px", fontSize: "0.82rem" }}
-                          onClick={() => setEvidenceModalState({ isOpen: true, claim: appr })}
-                        >
-                          📄 View Evidence Dossier
-                        </button>
                         <button
                           className="appr-btn grant"
                           onClick={() => handleOpenDecisionModal(appr, "grant")}
@@ -2644,7 +2920,7 @@ export default function App() {
             <div className="page-container">
               <div className="page-header">
                 <h2>Incoming Customer Support Requests Queue ({staffQueue.length} Inquiries)</h2>
-                <p>Live-updating queue of incoming text and voice requests from customers. Route queries through the LangGraph RAG copilot engine for grounded, cited draft generation, then review and approve via HITL gate before real-time delivery.</p>
+                <p>Live-updating queue of incoming text inquiries from customers. Route queries through the LangGraph RAG copilot engine for grounded, cited draft generation, then review and approve via HITL gate before real-time delivery.</p>
               </div>
 
               <div className="conversations-filter-bar">
@@ -2675,7 +2951,7 @@ export default function App() {
                             <span className="sub-text">Policy: {req.policy_number} • Risk: {req.risk_tier}</span>
                           </div>
                         </td>
-                        <td><span className="channel-chip">{req.channel === "voice" ? "🎙️ Voice Intake" : "💬 Text"}</span></td>
+                        <td><span className="channel-chip">💬 Text</span></td>
                         <td>
                           <span className="font-bold">{req.redacted_query ? req.redacted_query.substring(0, 55) : req.original_query.substring(0, 55)}...</span>
                         </td>
@@ -2751,8 +3027,7 @@ export default function App() {
                         </span>
                         <textarea
                           rows={8}
-                          className="voice-confirm-textarea"
-                          style={{ marginTop: "8px", borderLeft: "4px solid var(--accent-emerald)" }}
+                          style={{ width: "100%", padding: "12px", borderRadius: "8px", border: "1px solid var(--border-color)", borderLeft: "4px solid var(--accent-emerald)", backgroundColor: "var(--bg-surface)", color: "var(--text-main)", fontSize: "0.92rem", marginTop: "8px", fontFamily: "inherit" }}
                           defaultValue={
                             selectedQueueRequest.draft_answer || 
                             (selectedQueueRequest.messages?.find(m => m.sender_role === 'agent' || m.sender_role === 'ai_draft')?.body) || 
@@ -2778,235 +3053,6 @@ export default function App() {
                         >
                           ✕ Reject & Close Request
                         </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* PAGE 5: CENTRALIZED CALL DB LEDGER / SENIOR CSR RESOLVED TICKETS */}
-          {activeTab === "conversations" && (
-            <div className="page-container">
-              <div className="page-header">
-                {user.role === "Technical Support Specialist (Senior CSR)" ? (
-                  <div>
-                    <h2>Team {user.team || "Alpha"} — Solved Tickets History ({
-                      conversations.filter(c => c.resolution_status === "Resolved" && (!user.team || c.team === user.team || (c.agent_name && c.agent_name.includes(user.team)))).length
-                    } Records)</h2>
-                    <p>Exclusive ticket resolution ledger for Level 3 members of {user.team} supervised by {user.name}. All cross-team records and unresolved items are restricted.</p>
-                  </div>
-                ) : (
-                  <div>
-                    <h2>Centralized Customer & Agent Call Ledger ({conversations.length} Records)</h2>
-                    <p>Immutable database of all Tier 3 Support Agent customer call transcripts & AI copilot responses. Restricted to Senior CSR (Tier 2) and CSM (Tier 1).</p>
-                  </div>
-                )}
-                {user.role === "Technical Support Specialist (Senior CSR)" && (
-                  <div style={{
-                    marginTop: "12px",
-                    padding: "10px 16px",
-                    borderRadius: "8px",
-                    backgroundColor: "rgba(30, 58, 138, 0.08)",
-                    border: "1px solid rgba(30, 58, 138, 0.2)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    fontSize: "0.84rem",
-                    color: "var(--text-main)"
-                  }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                      <span>🛡️</span>
-                      <span>
-                        <strong>{user.team} Supervision Scope:</strong> Showing tickets solved strictly by Level 3 specialists on your team ({user.team === "Team Bravo" ? "Rohan Gupta, Emily Stone, Arjun Mehta, Lisa Park" : "Sarah Jenkins, Anita Ray, David Chen, Priya Nair"}).
-                      </span>
-                    </div>
-                    <span style={{
-                      padding: "2px 8px",
-                      borderRadius: "12px",
-                      backgroundColor: "#10b981",
-                      color: "#ffffff",
-                      fontSize: "0.75rem",
-                      fontWeight: 700
-                    }}>
-                      ✓ Resolved Only
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {user.role === "Support Agent" ? (
-                <div className="rbac-denied-card">
-                  <span style={{ fontSize: "3rem" }}>🔒</span>
-                  <h3 style={{ marginTop: "16px" }}>RBAC Access Denied</h3>
-                  <p style={{ color: "var(--text-muted)", marginTop: "8px" }}>
-                    Support Agents (Tier 3) do not have permission to access the Centralized Call Ledger Database.
-                    This resource is restricted to Senior CSR and Customer Service Managers.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="conversations-filter-bar">
-                    <div className="global-search-bar flex-1">
-                      <span className="search-icon">🔍</span>
-                      <input
-                        type="text"
-                        placeholder="Search by customer name, agent name, conversation ID..."
-                        value={conversationSearchQuery}
-                        onChange={(e) => setConversationSearchQuery(e.target.value)}
-                      />
-                    </div>
-                    <span className="records-count-chip">
-                      {user.role === "Technical Support Specialist (Senior CSR)"
-                        ? `${conversations.filter(c => c.resolution_status === "Resolved" && (!user.team || c.team === user.team || (c.agent_name && c.agent_name.includes(user.team)))).length} Solved Records`
-                        : `${conversations.length} Call Records`}
-                    </span>
-                  </div>
-
-                  <div className="table-wrapper">
-                    <table className="enterprise-table">
-                      <thead>
-                        <tr>
-                          <th>Conv ID</th>
-                          <th>Customer</th>
-                          <th>Agent</th>
-                          <th>Team</th>
-                          <th>Channel</th>
-                          <th>Sentiment</th>
-                          <th>Resolution</th>
-                          <th>Timestamp</th>
-                          <th>Action</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {conversations
-                          .filter((conv) => {
-                            if (user.role === "Technical Support Specialist (Senior CSR)") {
-                              const isResolved = conv.resolution_status === "Resolved";
-                              const isMyTeam = !user.team || conv.team === user.team || (conv.agent_name && conv.agent_name.includes(user.team));
-                              if (!isResolved || !isMyTeam) return false;
-                            }
-                            if (!conversationSearchQuery) return true;
-                            const q = conversationSearchQuery.toLowerCase();
-                            return (
-                              conv.id.toLowerCase().includes(q) ||
-                              conv.customer_name.toLowerCase().includes(q) ||
-                              conv.agent_name.toLowerCase().includes(q) ||
-                              conv.customer_id.toLowerCase().includes(q)
-                            );
-                          })
-                          .map((conv) => (
-                            <tr key={conv.id}>
-                              <td className="mono font-bold">{conv.id}</td>
-                              <td>
-                                <div className="table-cust-cell">
-                                  <span className="font-bold">{conv.customer_name}</span>
-                                  <span className="sub-text">{conv.customer_id}</span>
-                                </div>
-                              </td>
-                              <td>
-                                <div className="table-agent-cell">
-                                  <span>{conv.agent_name}</span>
-                                  <span className="sub-text">{conv.agent_id}</span>
-                                </div>
-                              </td>
-                              <td>
-                                <span className="channel-chip" style={{
-                                  backgroundColor: (conv.team === "Team Bravo" ? "#eff6ff" : "#f0fdf4"),
-                                  color: (conv.team === "Team Bravo" ? "#1e40af" : "#166534"),
-                                  borderColor: (conv.team === "Team Bravo" ? "#bfdbfe" : "#bbf7d0"),
-                                  fontWeight: 600
-                                }}>
-                                  {conv.team || "Team Alpha"}
-                                </span>
-                              </td>
-                              <td><span className="channel-chip">{conv.channel}</span></td>
-                              <td>
-                                <span className={`sentiment-badge sentiment-${conv.caller_sentiment}`}>
-                                  {conv.caller_sentiment === "frustrated" ? "😤" : conv.caller_sentiment === "anxious" ? "😟" : "😐"} {conv.caller_sentiment}
-                                </span>
-                              </td>
-                              <td>
-                                <span className={`status-pill ${conv.resolution_status === "Resolved" ? "active" : ""}`} style={{
-                                  backgroundColor: conv.resolution_status === "Resolved" ? "var(--green-bg, #dcfce7)" : "var(--yellow-bg, #fef3c7)",
-                                  color: conv.resolution_status === "Resolved" ? "var(--semantic-green, #15803d)" : "var(--semantic-yellow, #b45309)"
-                                }}>
-                                  {conv.resolution_status === "Resolved" ? "✓ Resolved" : conv.resolution_status}
-                                </span>
-                              </td>
-                              <td className="mono text-sm">{conv.timestamp}</td>
-                              <td>
-                                <button
-                                  className="table-action-btn"
-                                  onClick={() => setSelectedConversation(conv)}
-                                >
-                                  View Transcript ➔
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
-              )}
-
-              {/* Conversation Transcript Drawer */}
-              {selectedConversation && (
-                <div className="citation-drawer-overlay" onClick={() => setSelectedConversation(null)}>
-                  <div className="citation-drawer-panel wide-drawer" onClick={(e) => e.stopPropagation()}>
-                    <div className="drawer-header">
-                      <h3>Call Transcript — {selectedConversation.id}</h3>
-                      <button className="close-drawer-btn" onClick={() => setSelectedConversation(null)}>
-                        ✕
-                      </button>
-                    </div>
-
-                    <div className="drawer-body">
-                      <div className="drawer-meta-grid">
-                        <div className="drawer-meta-item">
-                          <span className="drawer-label">Customer</span>
-                          <span className="drawer-value font-bold">{selectedConversation.customer_name} ({selectedConversation.customer_id})</span>
-                        </div>
-                        <div className="drawer-meta-item">
-                          <span className="drawer-label">Support Agent</span>
-                          <span className="drawer-value">{selectedConversation.agent_name} ({selectedConversation.agent_id})</span>
-                        </div>
-                        <div className="drawer-meta-item">
-                          <span className="drawer-label">Channel</span>
-                          <span className="drawer-value"><span className="channel-chip">{selectedConversation.channel}</span></span>
-                        </div>
-                        <div className="drawer-meta-item">
-                          <span className="drawer-label">Caller Sentiment</span>
-                          <span className="drawer-value">
-                            <span className={`sentiment-badge sentiment-${selectedConversation.caller_sentiment}`}>
-                              {selectedConversation.caller_sentiment}
-                            </span>
-                          </span>
-                        </div>
-                        <div className="drawer-meta-item">
-                          <span className="drawer-label">Resolution Status</span>
-                          <span className="drawer-value"><span className="status-pill active">{selectedConversation.resolution_status}</span></span>
-                        </div>
-                        <div className="drawer-meta-item">
-                          <span className="drawer-label">Timestamp</span>
-                          <span className="drawer-value mono">{selectedConversation.timestamp}</span>
-                        </div>
-                      </div>
-
-                      <div className="passage-content-box">
-                        <span className="passage-title">Customer Call Transcript:</span>
-                        <div className="transcript-box">
-                          <p className="passage-text">"{selectedConversation.transcript}"</p>
-                        </div>
-                      </div>
-
-                      <div className="passage-content-box copilot-response-box">
-                        <span className="passage-title">AI Copilot Response & Action:</span>
-                        <div className="transcript-box" style={{ borderLeftColor: "var(--accent-emerald)" }}>
-                          <p className="passage-text">"{selectedConversation.ai_copilot_response}"</p>
-                        </div>
                       </div>
                     </div>
                   </div>
@@ -3056,77 +3102,6 @@ export default function App() {
             </div>
           )}
 
-          {/* PAGE 6: AUDIT LOG */}
-          {activeTab === "audit" && (
-            <div className="page-container">
-              <div className="page-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div>
-                  <h2>Immutable Governance & Compliance Audit Log ({auditLogs.length} Traces)</h2>
-                  <p>Monospace trace history tracking every graph execution, intent classification, and RBAC approval event.</p>
-                </div>
-                <button
-                  type="button"
-                  className="table-action-btn"
-                  onClick={() => {
-                    const headers = ["Trace ID", "Timestamp", "Actor", "Role", "Action", "Status", "Compliance Tag", "Details"];
-                    const rows = auditLogs.map(l => [l.trace_id, l.timestamp, l.actor, l.role, l.action, l.status, l.compliance, l.details]);
-                    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map(r => r.map(c => `"${c || ""}"`).join(","))].join("\n");
-                    const encodedUri = encodeURI(csvContent);
-                    const link = document.createElement("a");
-                    link.setAttribute("href", encodedUri);
-                    link.setAttribute("download", `audit_log_${new Date().toISOString().slice(0, 10)}.csv`);
-                    document.body.appendChild(link);
-                    link.click();
-                    document.body.removeChild(link);
-                  }}
-                  style={{
-                    padding: "8px 14px",
-                    backgroundColor: "var(--primary-brand)",
-                    color: "#fff",
-                    border: "none",
-                    borderRadius: "6px",
-                    cursor: "pointer",
-                    fontWeight: "600",
-                    fontSize: "0.82rem"
-                  }}
-                >
-                  📥 Export Audit CSV
-                </button>
-              </div>
-
-              <div className="table-wrapper">
-                <table className="enterprise-table">
-                  <thead>
-                    <tr>
-                      <th>Trace ID</th>
-                      <th>Timestamp</th>
-                      <th>Actor</th>
-                      <th>Role</th>
-                      <th>Action</th>
-                      <th>Status</th>
-                      <th>Compliance Tag</th>
-                      <th>Event Summary</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {auditLogs.map((log) => (
-                      <tr key={log.trace_id}>
-                        <td className="mono font-bold">{log.trace_id}</td>
-                        <td className="mono text-sm">{log.timestamp}</td>
-                        <td>{log.actor}</td>
-                        <td><span className="role-tag">{log.role}</span></td>
-                        <td className="mono">{log.action}</td>
-                        <td><span className="status-pill active">{log.status}</span></td>
-                        <td><span className="compliance-tag">{log.compliance}</span></td>
-                        <td className="text-subtle text-sm">{log.details}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
           {/* PAGE 7: EVALUATION (Protected by ADMIN_DEV feature flag) */}
           {ADMIN_DEV && activeTab === "eval" && (
             <div className="page-container">
@@ -3155,14 +3130,6 @@ export default function App() {
             isSubmitting={approvalModalState.isSubmitting}
             onClose={() => setApprovalModalState(prev => ({ ...prev, isOpen: false }))}
             onSubmit={handleSubmitApprovalDecision}
-            onOpenEvidence={(claim) => setEvidenceModalState({ isOpen: true, claim })}
-          />
-
-          {/* Evidence Dossier Viewer Modal */}
-          <EvidenceViewerModal
-            claim={evidenceModalState.claim}
-            isOpen={evidenceModalState.isOpen}
-            onClose={() => setEvidenceModalState({ isOpen: false, claim: null })}
           />
         </main>
       </div>

@@ -51,7 +51,7 @@ def _autonomy_on(state: AgentState) -> bool:
 # ═══════════ AGENT 1: SUPERVISOR ORCHESTRATOR AGENT ═══════════
 def supervisor_orchestrator_node(state: AgentState) -> Dict[str, Any]:
     """
-    Supervisor Agent that evaluates caller speech/query, classifies intent,
+    Supervisor Agent that evaluates incoming text query, classifies intent,
     and assigns control to specialized sub-agents.
     """
     gemini = GeminiClient()
@@ -428,8 +428,8 @@ def run_graph_workflow(
     if final_state.get("pending_action"):
         pending = final_state["pending_action"]
         hitlCard = {
-            "required_level": 2 if pending.get("intent") == "escalate" else 1,
-            "required_role": "Customer Service Manager (CSM)" if pending.get("intent") == "escalate" else "Technical Support Specialist (Senior CSR)",
+            "required_level": 2,
+            "required_role": "Customer Service Manager (CSM)",
             "action": pending.get("intent"),
             "details": pending.get("details")
         }

@@ -173,6 +173,94 @@ def resolve_approval_mongo(
         return False
 
 
+def upsert_ticket_mongo(ticket_dict: Dict[str, Any]) -> bool:
+    """
+    Creates or updates a ticket document in MongoDB 'tickets' collection.
+    Maintains real-time ticket state synchronization without channel or sentiment metadata.
+    """
+    db = get_mongo_db()
+    if db is None:
+        return False
+
+    try:
+        t_id = ticket_dict.get("ticket_id") or ticket_dict.get("id")
+        if not t_id:
+            return False
+
+        now = datetime.utcnow().isoformat()
+        doc = {
+            "id": t_id,
+            "ticket_id": t_id,
+            "customer_id": ticket_dict.get("customer_id"),
+            "customer_name": ticket_dict.get("customer_name"),
+            "policy_number": ticket_dict.get("policy_number"),
+            "issue_type": ticket_dict.get("issue_type"),
+            "priority": ticket_dict.get("priority", "Normal"),
+            "risk_tier": ticket_dict.get("risk_tier", "Low"),
+            "status": ticket_dict.get("status", "Active"),
+            "team": ticket_dict.get("team", "Team Alpha"),
+            "assigned_agent": ticket_dict.get("assigned_agent", "Sarah Jenkins"),
+            "created_at": ticket_dict.get("created_at") or now,
+            "updated_at": ticket_dict.get("updated_at") or now,
+        }
+        db.tickets.update_one({"ticket_id": t_id}, {"$set": doc}, upsert=True)
+        return True
+    except Exception as e:
+        logger.error(f"Error upserting ticket in MongoDB: {e}")
+        return False
+
+
+def update_ticket_status_mongo(
+    ticket_id: str,
+    status: str,
+    team: Optional[str] = None,
+    assigned_agent: Optional[str] = None
+) -> bool:
+    """
+    Atomically updates a ticket's live status (and optional team/agent assignment) in MongoDB.
+    """
+    db = get_mongo_db()
+    if db is None:
+        return False
+
+    try:
+        updates: Dict[str, Any] = {
+            "status": status,
+            "updated_at": datetime.utcnow().isoformat(),
+        }
+        if team is not None:
+            updates["team"] = team
+        if assigned_agent is not None:
+            updates["assigned_agent"] = assigned_agent
+
+        res = db.tickets.update_one(
+            {"ticket_id": ticket_id},
+            {"$set": updates},
+            upsert=False
+        )
+        return res.modified_count > 0 or res.matched_count > 0
+    except Exception as e:
+        logger.error(f"Error updating ticket status in MongoDB: {e}")
+        return False
+
+
+def upsert_support_request_mongo(req_dict: Dict[str, Any]) -> bool:
+    """Persists customer portal support requests in MongoDB 'support_requests'."""
+    db = get_mongo_db()
+    if db is None:
+        return False
+
+    try:
+        req_id = req_dict.get("id")
+        if not req_id:
+            return False
+        db.support_requests.update_one({"id": req_id}, {"$set": req_dict}, upsert=True)
+        return True
+    except Exception as e:
+        logger.error(f"Error upserting support request in MongoDB: {e}")
+        return False
+
+
 def seed_relational_to_mongo():
     """
     Migrates all current relational data (Customers, Policies, Claims, Approvals, Staff)
@@ -185,7 +273,15 @@ def seed_relational_to_mongo():
 
     try:
         from src.db_pg import get_db
-        from src.models import CustomerModel, PolicyModel, ClaimModel, ApprovalQueueModel, StaffModel, AuditLogModel
+        from src.models import (
+            CustomerModel,
+            PolicyModel,
+            ClaimModel,
+            ApprovalQueueModel,
+            StaffModel,
+            TicketModel,
+            SupportRequestModel,
+        )
 
         session = next(get_db())
 
@@ -275,13 +371,64 @@ def seed_relational_to_mongo():
             db.approval_queue.delete_many({})
             db.approval_queue.insert_many(approval_docs)
 
-        logger.info(f"MongoDB seeded successfully: {len(customers)} customers, {len(claims)} claims, {len(approvals)} approvals, {len(staff_records)} staff.")
+        # 5. Tickets
+        tickets = session.query(TicketModel).all()
+        db.tickets.delete_many({})
+        if tickets:
+            ticket_docs = [
+                {
+                    "id": t.ticket_id,
+                    "ticket_id": t.ticket_id,
+                    "customer_id": t.customer_id,
+                    "customer_name": t.customer_name,
+                    "policy_number": t.policy_number,
+                    "issue_type": t.issue_type,
+                    "priority": t.priority,
+                    "risk_tier": t.risk_tier,
+                    "status": t.status,
+                    "team": t.team,
+                    "assigned_agent": t.assigned_agent,
+                    "created_at": t.created_at,
+                }
+                for t in tickets
+            ]
+            db.tickets.insert_many(ticket_docs)
+
+        # 6. Support Requests
+        support_requests = session.query(SupportRequestModel).all()
+        db.support_requests.delete_many({})
+        if support_requests:
+            req_docs = [
+                {
+                    "id": r.id,
+                    "customer_id": r.customer_id,
+                    "original_query": r.original_query,
+                    "redacted_query": r.redacted_query,
+                    "status": r.status,
+                    "ai_draft": r.ai_draft,
+                    "final_response": r.final_response,
+                    "confidence_score": r.confidence_score,
+                    "requires_approval": r.requires_approval,
+                    "approved_by": r.approved_by,
+                    "created_at": r.created_at,
+                    "updated_at": r.updated_at,
+                }
+                for r in support_requests
+            ]
+            db.support_requests.insert_many(req_docs)
+
+        logger.info(
+            f"MongoDB seeded successfully: {len(customers)} customers, {len(claims)} claims, "
+            f"{len(approvals)} approvals, {len(staff_records)} staff, {len(tickets)} tickets."
+        )
         return {
             "status": "success",
             "customers": len(customers),
             "claims": len(claims),
             "approvals": len(approvals),
-            "staff": len(staff_records)
+            "staff": len(staff_records),
+            "tickets": len(tickets),
+            "support_requests": len(support_requests),
         }
     except Exception as e:
         logger.error(f"Error seeding data to MongoDB: {e}")

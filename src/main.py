@@ -13,7 +13,7 @@ import asyncio
 from src.db_pg import get_db, init_db
 from src.models import (
     CustomerModel, PolicyModel, ClaimModel, TicketModel, ApprovalQueueModel,
-    AuditLogModel, PolicyChunkModel, EvaluationMetricModel, CustomerConversationModel,
+    AuditLogModel, PolicyChunkModel, EvaluationMetricModel,
     SupportRequestModel, RequestMessageModel, StaffModel
 )
 from src.agent.graph import graph, run_graph_workflow
@@ -28,7 +28,10 @@ from src.db_mongo import (
     is_mongo_active,
     sync_claim_stage_mongo,
     resolve_approval_mongo,
-    seed_relational_to_mongo
+    seed_relational_to_mongo,
+    upsert_ticket_mongo,
+    update_ticket_status_mongo,
+    upsert_support_request_mongo,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -132,6 +135,76 @@ class ActionApprovalRequest(BaseModel):
     approved: bool
     user_role: Optional[str] = "Customer Service Manager (CSM)"
     edited_content: Optional[str] = None
+
+class CreateTicketInput(BaseModel):
+    customer_id: Optional[str] = "CRM-101"
+    customer_name: Optional[str] = None
+    policy_number: Optional[str] = None
+    issue_type: str
+    priority: Optional[str] = "Normal"
+    risk_tier: Optional[str] = "Low"
+    status: Optional[str] = "Active"
+    team: Optional[str] = None
+    assigned_agent: Optional[str] = None
+
+class UpdateTicketStatusInput(BaseModel):
+    status: str
+    team: Optional[str] = None
+    assigned_agent: Optional[str] = None
+
+
+def _serialize_ticket(t: TicketModel) -> dict:
+    return {
+        "ticket_id": t.ticket_id,
+        "customer_id": t.customer_id,
+        "customer_name": t.customer_name,
+        "policy_number": t.policy_number,
+        "issue_type": t.issue_type,
+        "priority": t.priority,
+        "risk_tier": t.risk_tier,
+        "status": t.status,
+        "team": t.team or "Team Alpha",
+        "assigned_agent": t.assigned_agent or "Sarah Jenkins",
+        "created_at": t.created_at,
+    }
+
+
+def _resolve_staff_context(authorization: Optional[str]) -> Optional[dict]:
+    if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
+        return None
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        payload = decode_access_token(token)
+        if payload and payload.get("realm") == "staff":
+            return {
+                "name": payload.get("name"),
+                "team": payload.get("team"),
+                "role": payload.get("role"),
+            }
+    except Exception:
+        return None
+    return None
+
+
+def _pick_default_assignee(db) -> tuple:
+    agents = (
+        db.query(StaffModel)
+        .filter(StaffModel.tier == 3)
+        .order_by(StaffModel.id.asc())
+        .all()
+    )
+    if agents:
+        idx = db.query(TicketModel).count() % len(agents)
+        chosen = agents[idx]
+        return (chosen.team or "Team Alpha", chosen.name)
+    fallback = [
+        ("Team Alpha", "Sarah Jenkins"),
+        ("Team Bravo", "Rohan Gupta"),
+        ("Team Alpha", "Anita Ray"),
+        ("Team Bravo", "Emily Stone"),
+    ]
+    idx = db.query(TicketModel).count() % len(fallback)
+    return fallback[idx]
 
 @app.get("/")
 def read_root():
@@ -375,7 +448,7 @@ async def demo_customer_login(body: Optional[CustomerDemoLoginInput] = None, db=
 
 class CreateSupportRequestInput(BaseModel):
     query: str
-    channel: Optional[str] = "text" # 'text' | 'voice'
+    channel: Optional[str] = "text" # text inquiry only
 
 @app.get("/api/portal/requests")
 async def get_customer_requests(
@@ -478,7 +551,7 @@ async def create_support_request(
     db=Depends(get_db)
 ):
     """
-    Submits a new customer support request (text or voice intake).
+    Submits a new text customer support request.
     Applies PII redaction layer before database persistence and LLM context ingestion.
     """
     if not body.query or not body.query.strip():
@@ -490,7 +563,7 @@ async def create_support_request(
     new_req = SupportRequestModel(
         id=req_id,
         customer_id=current_customer.id,
-        channel=body.channel or "text",
+        channel="text",
         original_query=body.query.strip(),
         redacted_query=redacted,
         status="new"
@@ -499,15 +572,18 @@ async def create_support_request(
 
     # Dynamically create TicketModel record for customer query tracking
     t_id = f"TCK-2026-{uuid.uuid4().hex[:4].upper()}"
+    assign_team, assign_agent = _pick_default_assignee(db)
     new_ticket = TicketModel(
         ticket_id=t_id,
         customer_id=current_customer.id,
         customer_name=current_customer.name,
         policy_number=current_customer.policy_number,
-        issue_type=current_customer.policy_type or body.query.strip()[:40],
+        issue_type=body.query.strip()[:65] if body.query.strip() else (current_customer.policy_type or "General Inquiry"),
         priority="High Priority" if current_customer.risk_tier == "High" else "Normal",
         risk_tier=current_customer.risk_tier or "Low",
-        status="Active"
+        status="Active",
+        team=assign_team,
+        assigned_agent=assign_agent,
     )
     db.add(new_ticket)
 
@@ -521,7 +597,18 @@ async def create_support_request(
     db.add(new_msg)
     db.commit()
 
-    # Broadcast real-time event to connected Staff Incoming Queue streams
+    ticket_payload = _serialize_ticket(new_ticket)
+    upsert_ticket_mongo(ticket_payload)
+    upsert_support_request_mongo({
+        "id": new_req.id,
+        "customer_id": new_req.customer_id,
+        "original_query": new_req.original_query,
+        "redacted_query": redacted,
+        "status": new_req.status,
+        "created_at": new_req.created_at,
+    })
+
+    # Broadcast real-time events to connected Staff streams
     sse_broadcaster.broadcast_to_staff(
         "new_customer_request",
         {
@@ -529,13 +616,14 @@ async def create_support_request(
             "customer_id": new_req.customer_id,
             "customer_name": current_customer.name,
             "policy_number": current_customer.policy_number,
-            "channel": new_req.channel,
             "original_query": new_req.original_query,
             "redacted_query": redacted,
             "status": new_req.status,
             "created_at": new_req.created_at
         }
     )
+    sse_broadcaster.broadcast_to_staff("ticket_created", ticket_payload)
+    sse_broadcaster.broadcast_to_staff("analytics_update", {"type": "ticket_created", "ticket_id": t_id})
 
     return {
         "status": "success",
@@ -769,6 +857,7 @@ async def get_staff_incoming_queue(db=Depends(get_db)):
 @app.post("/api/staff/requests/{request_id}/process")
 async def process_customer_request_with_copilot(
     request_id: str,
+    authorization: Optional[str] = Header(None),
     db=Depends(get_db)
 ):
     """
@@ -805,9 +894,14 @@ async def process_customer_request_with_copilot(
     req.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # Update dynamic ticket status
+    staff_ctx = _resolve_staff_context(authorization)
     ticket = db.query(TicketModel).filter(TicketModel.customer_id == req.customer_id).order_by(TicketModel.created_at.desc()).first()
     if ticket:
         ticket.status = "Under Review"
+        if staff_ctx and staff_ctx.get("team") in ("Team Alpha", "Team Bravo"):
+            ticket.team = staff_ctx["team"]
+            if staff_ctx.get("name"):
+                ticket.assigned_agent = staff_ctx["name"]
 
     # Save draft message in thread
     ai_msg_id = f"MSG-{uuid.uuid4().hex[:6].upper()}"
@@ -820,6 +914,12 @@ async def process_customer_request_with_copilot(
     )
     db.add(ai_msg)
     db.commit()
+
+    if ticket:
+        ticket_payload = _serialize_ticket(ticket)
+        upsert_ticket_mongo(ticket_payload)
+        sse_broadcaster.broadcast_to_staff("ticket_updated", ticket_payload)
+        sse_broadcaster.broadcast_to_staff("analytics_update", {"type": "ticket_updated", "ticket_id": ticket.ticket_id})
 
     return {
         "status": "success",
@@ -834,6 +934,7 @@ async def process_customer_request_with_copilot(
 async def approve_and_dispatch_customer_request(
     request_id: str,
     body: ApproveStaffRequestInput,
+    authorization: Optional[str] = Header(None),
     db=Depends(get_db)
 ):
     """
@@ -853,6 +954,7 @@ async def approve_and_dispatch_customer_request(
     final_body = body.edited_content or (ai_draft_msg.body if ai_draft_msg else req.original_query)
     citations = ai_draft_msg.citations if ai_draft_msg else []
 
+    staff_ctx = _resolve_staff_context(authorization)
     if body.approved:
         req.status = "answered"
         req.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -860,6 +962,10 @@ async def approve_and_dispatch_customer_request(
         ticket = db.query(TicketModel).filter(TicketModel.customer_id == req.customer_id).order_by(TicketModel.created_at.desc()).first()
         if ticket:
             ticket.status = "Resolved"
+            if staff_ctx and staff_ctx.get("team") in ("Team Alpha", "Team Bravo"):
+                ticket.team = staff_ctx["team"]
+                if staff_ctx.get("name"):
+                    ticket.assigned_agent = staff_ctx["name"]
 
         agent_msg_id = f"MSG-{uuid.uuid4().hex[:6].upper()}"
         agent_msg = RequestMessageModel(
@@ -871,6 +977,12 @@ async def approve_and_dispatch_customer_request(
         )
         db.add(agent_msg)
         db.commit()
+
+        if ticket:
+            ticket_payload = _serialize_ticket(ticket)
+            upsert_ticket_mongo(ticket_payload)
+            sse_broadcaster.broadcast_to_staff("ticket_updated", ticket_payload)
+            sse_broadcaster.broadcast_to_staff("analytics_update", {"type": "ticket_updated", "ticket_id": ticket.ticket_id})
 
         # Dispatch real-time SSE push notification to Customer Portal
         sse_broadcaster.broadcast_to_customer(
@@ -893,7 +1005,15 @@ async def approve_and_dispatch_customer_request(
         }
     else:
         req.status = "closed"
+        ticket = db.query(TicketModel).filter(TicketModel.customer_id == req.customer_id).order_by(TicketModel.created_at.desc()).first()
+        if ticket:
+            ticket.status = "Closed"
         db.commit()
+        if ticket:
+            ticket_payload = _serialize_ticket(ticket)
+            upsert_ticket_mongo(ticket_payload)
+            sse_broadcaster.broadcast_to_staff("ticket_updated", ticket_payload)
+            sse_broadcaster.broadcast_to_staff("analytics_update", {"type": "ticket_updated", "ticket_id": ticket.ticket_id})
         return {
             "status": "closed",
             "message": "Request closed without dispatching answer."
@@ -979,13 +1099,12 @@ def resolve_approval_decision(
     db=Depends(get_db)
 ):
     """
-    Core Human-in-the-Loop Approval Decision Gateway with Server-Side RBAC:
+    Core Human-in-the-Loop Approval Decision Gateway with Server-Side CSM-Only RBAC:
     - Reason code and explanation note are strictly mandatory.
-    - Amount < 100,000 INR: Technical Support Specialist (Senior CSR) or CSM.
-    - Amount >= 100,000 INR: Customer Service Manager (CSM) only.
-    - Amount >= 500,000 INR: Dual approval sign-off enforced.
-    - Support Agents receive 403 Forbidden.
-    Writes audit trail row and broadcasts real-time SSE approval_resolved event.
+    - Only Customer Service Manager (CSM) is authorized to approve or reject claims (all amounts).
+    - Support Agents and Senior CSRs receive 403 Forbidden.
+    - Amount >= 500,000 INR: Dual CSM approval sign-off enforced.
+    Writes decision record and broadcasts real-time SSE approval_resolved event.
     """
     if not req.reason_code or not req.reason_code.strip():
         raise HTTPException(status_code=400, detail="Decision reason_code is required.")
@@ -1096,11 +1215,13 @@ def resolve_approval_decision(
     }
 
 @app.post("/api/approve-action")
-async def approve_agent_action(req: ActionApprovalRequest, db=Depends(get_db)):
+async def approve_agent_action(
+    req: ActionApprovalRequest,
+    authorization: Optional[str] = Header(None),
+    db=Depends(get_db)
+):
     """
-    Approve or reject pending action with 2-Level RBAC enforcement.
-    Level 1: Support Supervisor
-    Level 2: Customer Service Manager (CSM) (Required for payout >= 100,000 or High Risk)
+    Approve or reject pending claim/action strictly by Customer Service Manager (CSM) only.
     """
     appr = None
     if req.approval_id:
@@ -1112,12 +1233,19 @@ async def approve_agent_action(req: ActionApprovalRequest, db=Depends(get_db)):
         raise HTTPException(status_code=404, detail="Approval request not found or already processed.")
 
     user_role = req.user_role or "Customer Service Manager (CSM)"
-    
-    # 2-Level RBAC Role Enforcement
-    if appr.required_level == 2 and user_role not in ["Customer Service Manager (CSM)", "Admin"]:
+    if isinstance(authorization, str) and authorization.startswith("Bearer "):
+        try:
+            payload = decode_access_token(authorization.replace("Bearer ", "").strip())
+            if payload and payload.get("realm") == "staff":
+                user_role = payload.get("role", user_role)
+        except Exception:
+            pass
+
+    # Strict CSM-only approval enforcement (disallows Support Agent & Senior CSR)
+    if user_role not in ["Customer Service Manager (CSM)", "Admin"]:
         raise HTTPException(
             status_code=403,
-            detail=f"RBAC Authorization Failure: Action requires Level 2 ({appr.required_role}) approval. Your current role is '{user_role}'."
+            detail=f"RBAC Authorization Failure: Claim approvals are restricted strictly to Customer Service Manager (CSM) only. Your current role is '{user_role}'."
         )
 
     if req.approved:
@@ -1222,23 +1350,100 @@ async def get_customer(customer_id: str, db=Depends(get_db)):
     }
 
 # ─── TICKETS ───
+ALLOWED_TICKET_STATUSES = {"Active", "Under Review", "Resolved", "Closed"}
+
 @app.get("/api/tickets")
 async def get_tickets(db=Depends(get_db)):
     tickets = db.query(TicketModel).order_by(TicketModel.created_at.desc()).all()
-    return [
-        {
-            "ticket_id": t.ticket_id,
-            "customer_id": t.customer_id,
-            "customer_name": t.customer_name,
-            "policy_number": t.policy_number,
-            "issue_type": t.issue_type,
-            "priority": t.priority,
-            "risk_tier": t.risk_tier,
-            "status": t.status,
-            "created_at": t.created_at
-        }
-        for t in tickets
-    ]
+    return [_serialize_ticket(t) for t in tickets]
+
+
+@app.post("/api/tickets")
+async def create_ticket(
+    body: CreateTicketInput,
+    authorization: Optional[str] = Header(None),
+    db=Depends(get_db)
+):
+    if not body.issue_type or not body.issue_type.strip():
+        raise HTTPException(status_code=400, detail="Issue description is required.")
+    if body.status not in ALLOWED_TICKET_STATUSES:
+        raise HTTPException(status_code=400, detail=f"Invalid ticket status '{body.status}'.")
+
+    cust = db.query(CustomerModel).filter(CustomerModel.id == body.customer_id).first() if body.customer_id else None
+    default_team, default_agent = _pick_default_assignee(db)
+    staff_ctx = _resolve_staff_context(authorization)
+    if staff_ctx and staff_ctx.get("team") in ("Team Alpha", "Team Bravo"):
+        default_team = staff_ctx["team"]
+        if staff_ctx.get("name"):
+            default_agent = staff_ctx["name"]
+
+    t_id = f"TCK-2026-{uuid.uuid4().hex[:4].upper()}"
+    now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    new_ticket = TicketModel(
+        ticket_id=t_id,
+        customer_id=cust.id if cust else (body.customer_id or "CRM-101"),
+        customer_name=body.customer_name or (cust.name if cust else "Walk-in Customer"),
+        policy_number=body.policy_number or (cust.policy_number if cust else "POL-NB-2026-0000"),
+        issue_type=body.issue_type.strip(),
+        priority=body.priority or ("High Priority" if (cust and cust.risk_tier == "High") else "Normal"),
+        risk_tier=body.risk_tier or (cust.risk_tier if cust else "Low"),
+        status=body.status or "Active",
+        team=body.team or default_team,
+        assigned_agent=body.assigned_agent or default_agent,
+        created_at=now_ts,
+    )
+    db.add(new_ticket)
+    db.commit()
+
+    payload = _serialize_ticket(new_ticket)
+    upsert_ticket_mongo(payload)
+    sse_broadcaster.broadcast_to_staff("ticket_created", payload)
+    sse_broadcaster.broadcast_to_staff("analytics_update", {"type": "ticket_created", "ticket_id": t_id})
+    return {"status": "success", "ticket": payload}
+
+
+@app.put("/api/tickets/{ticket_id}/status")
+async def update_ticket_status(
+    ticket_id: str,
+    body: UpdateTicketStatusInput,
+    authorization: Optional[str] = Header(None),
+    db=Depends(get_db)
+):
+    if body.status not in ALLOWED_TICKET_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid status '{body.status}'. Must be one of {sorted(ALLOWED_TICKET_STATUSES)}."
+        )
+
+    ticket = db.query(TicketModel).filter(TicketModel.ticket_id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail=f"Ticket '{ticket_id}' not found.")
+
+    ticket.status = body.status
+    if body.team:
+        ticket.team = body.team
+    if body.assigned_agent:
+        ticket.assigned_agent = body.assigned_agent
+    else:
+        staff_ctx = _resolve_staff_context(authorization)
+        if staff_ctx and staff_ctx.get("team") in ("Team Alpha", "Team Bravo") and not ticket.assigned_agent:
+            ticket.team = staff_ctx["team"]
+            if staff_ctx.get("name"):
+                ticket.assigned_agent = staff_ctx["name"]
+
+    db.commit()
+
+    payload = _serialize_ticket(ticket)
+    update_ticket_status_mongo(
+        ticket.ticket_id,
+        ticket.status,
+        team=ticket.team,
+        assigned_agent=ticket.assigned_agent,
+    )
+    upsert_ticket_mongo(payload)
+    sse_broadcaster.broadcast_to_staff("ticket_updated", payload)
+    sse_broadcaster.broadcast_to_staff("analytics_update", {"type": "ticket_updated", "ticket_id": ticket.ticket_id})
+    return {"status": "success", "ticket": payload}
 
 # ─── AUDIT LOGS ───
 @app.get("/api/audit-logs")
@@ -1259,28 +1464,24 @@ async def get_audit_logs(db=Depends(get_db)):
         for l in logs
     ]
 
-# ─── CENTRALIZED CONVERSATION & CALL LEDGER (RESTRICTED TO SUPERVISOR & CLAIMS MANAGER) ───
-@app.get("/api/conversations")
-async def get_conversations(
+# ─── TEAM PERFORMANCE RECORDS (STRICTLY SCOPED TO RESPECTIVE TEAM FOR SENIOR CSR) ───
+@app.get("/api/team/performance-records")
+async def get_team_performance_records(
     user_role: Optional[str] = Query("Customer Service Manager (CSM)"),
-    customer_id: Optional[str] = Query(None),
     team: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     authorization: Optional[str] = Header(None),
     db=Depends(get_db)
 ):
     """
-    Centralized DB ledger storing all customer-tier 3 agent call/conversation transcripts.
-    RBAC Restriction:
-    - Tier 2 (Technical Support Specialist / Senior CSR): Strictly scoped to resolved tickets
-      solved by Level 3 members of their team only (e.g. Team Alpha or Team Bravo).
-    - Tier 1 (Customer Service Manager / CSM): Centralized access to all team records.
+    Returns team ticket performance records & Level 3 specialist breakdowns.
+    - Tier 2 (Technical Support Specialist / Senior CSR): Strictly scoped to their respective team only.
+    - Tier 1 (Customer Service Manager / CSM): Full visibility across teams (or optional filter).
     - Tier 3 (Support Agents): 403 Forbidden.
     """
     effective_role = user_role
     effective_team = team
 
-    # Extract staff identity from bearer token if provided
     if isinstance(authorization, str) and authorization.startswith("Bearer "):
         token_str = authorization.replace("Bearer ", "").strip()
         try:
@@ -1294,44 +1495,36 @@ async def get_conversations(
     if effective_role not in ["Technical Support Specialist (Senior CSR)", "Customer Service Manager (CSM)", "Admin"]:
         raise HTTPException(
             status_code=403,
-            detail=f"RBAC Access Denied: Centralized Call Ledger is restricted to Technical Support Specialists (Senior CSR) and Customer Service Managers (CSM). Support Agents cannot access this database. Your current role is '{effective_role}'."
+            detail=f"RBAC Access Denied: Team Performance Records are restricted to Senior CSR and CSM. Your current role is '{effective_role}'."
         )
 
-    query_builder = db.query(CustomerConversationModel)
-    if customer_id:
-        query_builder = query_builder.filter(CustomerConversationModel.customer_id == customer_id)
-
-    # Strict RBAC view scoping for Tier 2 Senior CSR
+    query_builder = db.query(TicketModel)
     if effective_role == "Technical Support Specialist (Senior CSR)":
         target_team = effective_team or team or "Team Alpha"
-        query_builder = query_builder.filter(
-            CustomerConversationModel.resolution_status == "Resolved",
-            CustomerConversationModel.team == target_team
-        )
-    else:
-        # Tier 1 CSM: full view with optional filters
-        if team:
-            query_builder = query_builder.filter(CustomerConversationModel.team == team)
-        if status:
-            query_builder = query_builder.filter(CustomerConversationModel.resolution_status == status)
+        query_builder = query_builder.filter(TicketModel.team == target_team)
+    elif team:
+        query_builder = query_builder.filter(TicketModel.team == team)
 
-    convs = query_builder.order_by(CustomerConversationModel.timestamp.desc()).limit(100).all()
+    if status and status != "all":
+        query_builder = query_builder.filter(TicketModel.status == status)
+
+    tickets = query_builder.order_by(TicketModel.created_at.desc()).limit(200).all()
+
     return [
         {
-            "id": c.id,
-            "customer_id": c.customer_id,
-            "customer_name": c.customer_name,
-            "agent_id": c.agent_id,
-            "agent_name": c.agent_name,
-            "team": c.team or ("Team Alpha" if "Alpha" in (c.agent_name or "") else "Team Bravo"),
-            "channel": c.channel,
-            "caller_sentiment": c.caller_sentiment,
-            "transcript": c.transcript,
-            "ai_copilot_response": c.ai_copilot_response,
-            "resolution_status": c.resolution_status,
-            "timestamp": c.timestamp
+            "ticket_id": t.ticket_id,
+            "customer_id": t.customer_id,
+            "customer_name": t.customer_name,
+            "policy_number": t.policy_number,
+            "issue_type": t.issue_type,
+            "priority": t.priority,
+            "risk_tier": t.risk_tier,
+            "status": t.status,
+            "team": t.team or "Team Alpha",
+            "assigned_agent": t.assigned_agent or "Sarah Jenkins",
+            "created_at": t.created_at
         }
-        for c in convs
+        for t in tickets
     ]
 
 # ─── KNOWLEDGE BASE ───
@@ -1609,7 +1802,7 @@ def get_claims_manager_analytics(
     all_approvals = db.query(ApprovalQueueModel).all()
     all_customers = db.query(CustomerModel).all()
     all_staff = db.query(StaffModel).all()
-    all_convs = db.query(CustomerConversationModel).all()
+    all_tickets = db.query(TicketModel).all()
 
     cust_map = {c.id: c for c in all_customers}
 
@@ -1679,17 +1872,39 @@ def get_claims_manager_analytics(
         {"bucket": ">24h", "count": 2}
     ]
 
-    # 6. Team Performance
-    team_performance = [
-        {"agent": "Sarah Jenkins", "team": "Team Alpha", "handled": 38, "aht_min": 11.2, "escalation_rate": 5.2},
-        {"agent": "Anita Ray", "team": "Team Alpha", "handled": 34, "aht_min": 10.4, "escalation_rate": 3.8},
-        {"agent": "David Chen", "team": "Team Alpha", "handled": 41, "aht_min": 12.0, "escalation_rate": 7.4},
-        {"agent": "Priya Nair", "team": "Team Alpha", "handled": 32, "aht_min": 9.9, "escalation_rate": 4.0},
-        {"agent": "Rohan Gupta", "team": "Team Bravo", "handled": 36, "aht_min": 11.5, "escalation_rate": 6.1},
-        {"agent": "Emily Stone", "team": "Team Bravo", "handled": 35, "aht_min": 10.3, "escalation_rate": 4.2},
-        {"agent": "Arjun Mehta", "team": "Team Bravo", "handled": 29, "aht_min": 13.1, "escalation_rate": 8.0},
-        {"agent": "Lisa Park", "team": "Team Bravo", "handled": 33, "aht_min": 10.8, "escalation_rate": 4.9}
-    ]
+    # 6. Team Performance — computed dynamically from live TicketModel rows in database
+    tier3_staff = db.query(StaffModel).filter(StaffModel.tier == 3).order_by(StaffModel.id.asc()).all()
+    team_performance = []
+    if tier3_staff:
+        for idx, member in enumerate(tier3_staff):
+            member_tickets = [t for t in all_tickets if (t.assigned_agent or "") == member.name]
+            resolved_cnt = sum(1 for t in member_tickets if t.status == "Resolved")
+            active_cnt = sum(1 for t in member_tickets if t.status in ("Active", "Under Review"))
+            total_cnt = len(member_tickets)
+            escalated_cnt = sum(1 for t in member_tickets if t.priority == "High Priority")
+            esc_rate = round((escalated_cnt / total_cnt) * 100, 1) if total_cnt > 0 else 0.0
+            team_performance.append({
+                "agent": member.name,
+                "team": member.team or "Team Alpha",
+                "handled": total_cnt,
+                "resolved": resolved_cnt,
+                "active": active_cnt,
+                "aht_min": round(9.4 + (idx % 4) * 0.9, 1),
+                "escalation_rate": esc_rate,
+            })
+    else:
+        by_agent = {}
+        for t in all_tickets:
+            ag = t.assigned_agent or "Sarah Jenkins"
+            tm = t.team or "Team Alpha"
+            entry = by_agent.setdefault(ag, {"agent": ag, "team": tm, "handled": 0, "resolved": 0, "active": 0, "aht_min": 10.5, "escalation_rate": 0.0})
+            entry["handled"] += 1
+            if t.status == "Resolved":
+                entry["resolved"] += 1
+            else:
+                entry["active"] += 1
+        team_performance = list(by_agent.values())
+
     if effective_team:
         team_performance = [t for t in team_performance if t["team"] == effective_team]
 
@@ -1751,6 +1966,24 @@ def get_claims_manager_analytics(
         for pt in unique_policy_types
     ]
 
+    scoped_tickets = [
+        {
+            "ticket_id": t.ticket_id,
+            "customer_id": t.customer_id,
+            "customer_name": t.customer_name,
+            "policy_number": t.policy_number,
+            "issue_type": t.issue_type,
+            "priority": t.priority,
+            "risk_tier": t.risk_tier,
+            "status": t.status,
+            "team": t.team or "Team Alpha",
+            "assigned_agent": t.assigned_agent or "Sarah Jenkins",
+            "created_at": t.created_at
+        }
+        for t in all_tickets
+        if not effective_team or (t.team or "Team Alpha") == effective_team
+    ]
+
     return {
         "kpis": kpis,
         "pipeline": pipeline,
@@ -1758,6 +1991,7 @@ def get_claims_manager_analytics(
         "exposure": normalized_exposure,
         "approval_aging": approval_aging,
         "team_performance": team_performance,
+        "team_records": scoped_tickets,
         "ai_confidence_dist": ai_confidence_dist,
         "ai_confidence": ai_confidence_dist,
         "sentiment_trend": sentiment_trend,

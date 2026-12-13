@@ -76,14 +76,16 @@ def test_rbac_approval_level_2_senior_csr_forbidden(db):
         "team": "Team Alpha",
         "realm": "staff"
     }
-    # Level 1 (< 100,000 INR) should pass
-    validate_approval_permission(senior_csr_staff, 45000.0)
+    # CSM-only claim approval rule: Senior CSR must fail with 403 for ANY amount (< 100k and >= 100k)
+    with pytest.raises(HTTPException) as exc_low:
+        validate_approval_permission(senior_csr_staff, 45000.0)
+    assert exc_low.value.status_code == 403
+    assert "Customer Service Manager (CSM) only" in exc_low.value.detail
 
-    # Level 2 (>= 100,000 INR) must fail with 403
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(HTTPException) as exc_high:
         validate_approval_permission(senior_csr_staff, 150000.0)
-    assert exc.value.status_code == 403
-    assert "Level 2" in exc.value.detail
+    assert exc_high.value.status_code == 403
+    assert "Customer Service Manager (CSM) only" in exc_high.value.detail
 
 def test_rbac_approval_csm_decision_flow(db):
     csm_staff = {

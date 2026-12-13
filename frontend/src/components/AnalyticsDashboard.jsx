@@ -17,7 +17,7 @@ const formatNumber = (val) => {
   return new Intl.NumberFormat('en-IN').format(val || 0);
 };
 
-export default function AnalyticsDashboard({ apiUrl, token, userRole, userTeam, userName }) {
+export default function AnalyticsDashboard({ apiUrl, token, userRole, userTeam, userName, refreshTrigger = 0 }) {
   const isSeniorCSR = userRole === "Technical Support Specialist (Senior CSR)";
   const effectiveUserTeam = userTeam || "Team Alpha";
 
@@ -67,7 +67,7 @@ export default function AnalyticsDashboard({ apiUrl, token, userRole, userTeam, 
 
   useEffect(() => {
     fetchAnalytics();
-  }, [timeRange, selectedTeam, selectedPolicyType, selectedRiskTier]);
+  }, [timeRange, selectedTeam, selectedPolicyType, selectedRiskTier, refreshTrigger]);
 
   // Export Analytics Summary to CSV
   const handleExportCSV = () => {
@@ -184,7 +184,6 @@ export default function AnalyticsDashboard({ apiUrl, token, userRole, userTeam, 
   const teamAgentsCount = teamPerf.length;
 
   const confidence = data?.ai_confidence || data?.ai_confidence_dist || [];
-  const sentiment = data?.sentiment_trend || [];
   const matrix = data?.heatmap_matrix || [];
   const reasons = data?.top_reasons || data?.top_rejection_reasons || [];
 
@@ -398,10 +397,10 @@ export default function AnalyticsDashboard({ apiUrl, token, userRole, userTeam, 
           gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
           gap: '14px'
         }}>
-          {/* Team Handled Calls */}
+          {/* Team Resolved Tickets */}
           <div style={cardStyle}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Team Resolved Calls</span>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted, #475569)' }}>Team Resolved Tickets</span>
               <Layers width={16} height={16} style={{ color: '#3b82f6' }} />
             </div>
             <div style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text-main, #0f172a)', marginTop: '8px' }}>
@@ -485,7 +484,7 @@ export default function AnalyticsDashboard({ apiUrl, token, userRole, userTeam, 
               {formatINR(kpis.pending_payout_inr)}
             </div>
             <div style={{ fontSize: '0.75rem', color: 'var(--text-subtle, #64748b)', marginTop: '4px' }}>
-              L1: {formatINR(l1Exposure)} • L2: {formatINR(l2Exposure)}
+              CSM Authorization Queue ({formatINR(l1Exposure + l2Exposure)})
             </div>
           </div>
 
@@ -798,6 +797,27 @@ export default function AnalyticsDashboard({ apiUrl, token, userRole, userTeam, 
               </tbody>
             </table>
           </div>
+
+          {/* Visual Bar Chart of Agent Workload & Efficiency */}
+          <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid var(--border-subtle, #e2e8f0)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-subtle, #64748b)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+              Agent Ticket Resolution Volume
+            </div>
+            {(() => {
+              const maxHandled = Math.max(...teamPerf.map(t => t.handled || 0), 1);
+              return teamPerf.map((agent, idx) => (
+                <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
+                    <span style={{ fontWeight: 600, color: 'var(--text-main, #0f172a)' }}>{agent.agent}</span>
+                    <span style={{ color: 'var(--text-muted, #475569)', fontWeight: 600 }}>{agent.handled} tickets • {agent.aht_min}m AHT</span>
+                  </div>
+                  <div style={{ width: '100%', height: '8px', backgroundColor: 'var(--bg-subtle, #f1f5f9)', borderRadius: '4px', overflow: 'hidden' }}>
+                    <div style={{ height: '100%', width: `${Math.round(((agent.handled || 0) / maxHandled) * 100)}%`, backgroundColor: '#1e3a8a', borderRadius: '4px' }} />
+                  </div>
+                </div>
+              ));
+            })()}
+          </div>
         </div>
 
         {/* Visual 7: AI Confidence Distribution */}
@@ -837,34 +857,9 @@ export default function AnalyticsDashboard({ apiUrl, token, userRole, userTeam, 
 
       </div>
 
-      {/* 8, 9 & 10: SENTIMENT, HEATMAP & TOP DENIAL REASONS */}
-      <div style={{ display: 'grid', gridTemplateColumns: isSeniorCSR ? '1fr' : 'repeat(auto-fit, minmax(280px, 1fr))', gap: '18px' }}>
-        
-        {/* Visual 8: Customer Sentiment Trend */}
-        <div style={cardStyle}>
-          <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
-            Voice & Chat Sentiment
-          </h3>
-          <p style={{ margin: '3px 0 14px', fontSize: '0.78rem', color: 'var(--text-muted, #475569)' }}>
-            Customer tone distribution during claim calls
-          </p>
-          
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {sentiment.map((s, i) => (
-              <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--text-subtle, #64748b)' }}>
-                  <span>{s.date.slice(5)}</span>
-                  <span>{s.positive}% Pos • {s.neutral}% Neu • {s.negative}% Neg</span>
-                </div>
-                <div style={{ width: '100%', height: '8px', borderRadius: '4px', overflow: 'hidden', display: 'flex', backgroundColor: 'var(--bg-subtle, #f1f5f9)' }}>
-                  <div style={{ width: `${s.positive}%`, height: '100%', backgroundColor: '#10b981' }} />
-                  <div style={{ width: `${s.neutral}%`, height: '100%', backgroundColor: '#94a3b8' }} />
-                  <div style={{ width: `${s.negative}%`, height: '100%', backgroundColor: '#ef4444' }} />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+      {/* 9 & 10: HEATMAP & TOP DENIAL REASONS (CSM ONLY) */}
+      {!isSeniorCSR && (
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '18px' }}>
 
         {/* Visual 9: Policy Type vs Risk Tier Heatmap (CSM Only) */}
         {!isSeniorCSR && (
@@ -929,6 +924,7 @@ export default function AnalyticsDashboard({ apiUrl, token, userRole, userTeam, 
         )}
 
       </div>
+      )}
 
     </div>
   );

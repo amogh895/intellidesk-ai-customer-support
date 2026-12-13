@@ -2,6 +2,7 @@ import sys
 import os
 import random
 import bcrypt
+from datetime import datetime
 from faker import Faker
 from dotenv import load_dotenv
 
@@ -10,7 +11,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from src.db_pg import SessionLocal, init_db
 from src.models import (
     CustomerModel, PolicyModel, ClaimModel, TicketModel,
-    ApprovalQueueModel, AuditLogModel, CustomerConversationModel,
+    ApprovalQueueModel, AuditLogModel,
     EvaluationMetricModel, SupportRequestModel, RequestMessageModel,
     StaffModel
 )
@@ -98,12 +99,110 @@ CLAIM_REASONS = [
     "Side mirror theft replacement claim"
 ]
 
-CONVERSATION_TRANSCRIPTS = [
-    ("Hello, I had a minor parking scrape last night. What is the deductible for my policy?", "Based on your policy terms, your compulsory deductible is Rs 1,000. Your Zero Depreciation rider covers replacement parts."),
-    ("I need an update on my commercial fleet collision claim status.", "Your claim CLM-9104 is currently under review by Claims Management for high payout authorization."),
-    ("Can I add my secondary driver Rohan to my third-party insurance policy?", "Yes, an endorsement rider can be submitted for supervisor approval."),
-    ("Is hydrostatic engine lock covered under my EV battery shield?", "Yes, EV High Voltage Battery & Drive Shield includes hydrostatic lock protection.")
+TIER3_AGENTS = [
+    ("STAFF-004", "Sarah Jenkins", "Team Alpha"),
+    ("STAFF-005", "Anita Ray", "Team Alpha"),
+    ("STAFF-006", "David Chen", "Team Alpha"),
+    ("STAFF-007", "Priya Nair", "Team Alpha"),
+    ("STAFF-008", "Rohan Gupta", "Team Bravo"),
+    ("STAFF-009", "Emily Stone", "Team Bravo"),
+    ("STAFF-010", "Arjun Mehta", "Team Bravo"),
+    ("STAFF-011", "Lisa Park", "Team Bravo"),
 ]
+
+def _ensure_team_tickets_and_text_channels(db):
+    """Backfills team/assigned_agent on tickets and normalizes legacy voice channel labels to text."""
+    # Ensure existing SupportRequest rows use 'text' channel
+    legacy_voice_reqs = db.query(SupportRequestModel).filter(SupportRequestModel.channel != "text").all()
+    for r in legacy_voice_reqs:
+        r.channel = "text"
+
+    # Purge old pre-seeded static tickets (TCK-2026-101..301) if present from earlier deployments
+    legacy_ids = {f"TCK-2026-{i}" for i in range(101, 305)}
+    existing_tickets = db.query(TicketModel).all()
+    purged_legacy = False
+    for t in existing_tickets:
+        if t.ticket_id in legacy_ids:
+            db.delete(t)
+            purged_legacy = True
+    if purged_legacy:
+        db.commit()
+
+    # Ensure fresh baseline tickets exist across BOTH Team Alpha and Team Bravo
+    has_alpha = db.query(TicketModel).filter(TicketModel.team == "Team Alpha").count() > 0
+    has_bravo = db.query(TicketModel).filter(TicketModel.team == "Team Bravo").count() > 0
+    if not has_alpha or not has_bravo:
+        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        baseline = []
+        if not has_alpha:
+            baseline.extend([
+                TicketModel(
+                    ticket_id="TCK-2026-001",
+                    customer_id="CRM-101",
+                    customer_name="Rahul Verma",
+                    policy_number="POL-NB-2026-9921",
+                    issue_type="Comprehensive Private Car Policy - Deductible Inquiry",
+                    priority="Normal",
+                    risk_tier="Low",
+                    status="Resolved",
+                    team="Team Alpha",
+                    assigned_agent="Sarah Jenkins",
+                    created_at=now_ts,
+                ),
+                TicketModel(
+                    ticket_id="TCK-2026-002",
+                    customer_id="CRM-102",
+                    customer_name="Priya Nair",
+                    policy_number="POL-NB-2026-4410",
+                    issue_type="Zero Depreciation Bumper Claim Inquiry",
+                    priority="Normal",
+                    risk_tier="Low",
+                    status="Resolved",
+                    team="Team Alpha",
+                    assigned_agent="Anita Ray",
+                    created_at=now_ts,
+                ),
+            ])
+        if not has_bravo:
+            baseline.extend([
+                TicketModel(
+                    ticket_id="TCK-2026-003",
+                    customer_id="CRM-103",
+                    customer_name="Amit Patel",
+                    policy_number="POL-NB-2026-1189",
+                    issue_type="Commercial Fleet Vehicle Policy - Endorsement",
+                    priority="High Priority",
+                    risk_tier="High",
+                    status="Under Review",
+                    team="Team Bravo",
+                    assigned_agent="Rohan Gupta",
+                    created_at=now_ts,
+                ),
+                TicketModel(
+                    ticket_id="TCK-2026-004",
+                    customer_id="CRM-104",
+                    customer_name="Meera Iyer",
+                    policy_number="POL-NB-2026-0104",
+                    issue_type="Third-Party Liability Coverage Verification",
+                    priority="Normal",
+                    risk_tier="Medium",
+                    status="Resolved",
+                    team="Team Bravo",
+                    assigned_agent="Emily Stone",
+                    created_at=now_ts,
+                ),
+            ])
+        for ft in baseline:
+            db.merge(ft)
+        db.commit()
+
+    all_tickets = db.query(TicketModel).order_by(TicketModel.ticket_id.asc()).all()
+    for idx, t in enumerate(all_tickets):
+        if not t.team or not t.assigned_agent:
+            _, ag_name, ag_team = TIER3_AGENTS[idx % len(TIER3_AGENTS)]
+            t.team = ag_team
+            t.assigned_agent = ag_name
+    db.commit()
 
 def seed_database():
     init_db()
@@ -117,15 +216,15 @@ def seed_database():
         existing_count = db.query(CustomerModel).count()
         sample_cust = db.query(CustomerModel).first()
         if existing_count >= 200 and sample_cust and sample_cust.hashed_password:
-            print(f"Database already contains {existing_count} customers with hashed passwords. Staff directory verified.")
+            _ensure_team_tickets_and_text_channels(db)
+            print(f"Database already contains {existing_count} customers with hashed passwords. Staff directory & tickets verified.")
             return
 
-        print("Seeding ~200 Customer, Policy, Claim, Ticket, Support Request, and Conversation records...")
+        print("Seeding ~200 Customer, Policy, Claim, and Team Ticket records...")
 
         # Clear tables cleanly
         db.query(RequestMessageModel).delete()
         db.query(SupportRequestModel).delete()
-        db.query(CustomerConversationModel).delete()
         db.query(ClaimModel).delete()
         db.query(PolicyModel).delete()
         db.query(TicketModel).delete()
@@ -198,47 +297,66 @@ def seed_database():
             reason="Bumper damage repair"
         ))
 
-        # Seed central conversation records (Tier 3 Support Agent call transcripts)
-        db.merge(CustomerConversationModel(
-            id="CONV-1001",
-            customer_id="CRM-101",
-            customer_name="Rahul Verma",
-            agent_id="STAFF-004",
-            agent_name="Sarah Jenkins (Team Alpha)",
-            team="Team Alpha",
-            channel="Voice Intake (STT)",
-            caller_sentiment="neutral",
-            transcript="Hello, I had a minor parking scrape last night. What is the deductible for my policy?",
-            ai_copilot_response="Based on your policy terms, your compulsory deductible is Rs 1,000. Your Zero Depreciation rider covers replacement parts.",
-            resolution_status="Resolved"
-        ))
-
-        db.merge(CustomerConversationModel(
-            id="CONV-1002",
-            customer_id="CRM-103",
-            customer_name="Amit Patel",
-            agent_id="STAFF-008",
-            agent_name="Rohan Gupta (Team Bravo)",
-            team="Team Bravo",
-            channel="Voice Intake (STT)",
-            caller_sentiment="anxious",
-            transcript="I need an update on my commercial fleet collision claim status.",
-            ai_copilot_response="Your claim CLM-9104 is currently under review by Claims Management for high payout authorization.",
-            resolution_status="Escalated to Manager"
-        ))
-
-        TIER3_AGENTS = [
-            ("STAFF-004", "Sarah Jenkins", "Team Alpha"),
-            ("STAFF-005", "Anita Ray", "Team Alpha"),
-            ("STAFF-006", "David Chen", "Team Alpha"),
-            ("STAFF-007", "Priya Nair", "Team Alpha"),
-            ("STAFF-008", "Rohan Gupta", "Team Bravo"),
-            ("STAFF-009", "Emily Stone", "Team Bravo"),
-            ("STAFF-010", "Arjun Mehta", "Team Bravo"),
-            ("STAFF-011", "Lisa Park", "Team Bravo"),
+        # Seed fresh baseline ticket records across Team Alpha & Team Bravo
+        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        fresh_tickets = [
+            TicketModel(
+                ticket_id="TCK-2026-001",
+                customer_id="CRM-101",
+                customer_name="Rahul Verma",
+                policy_number="POL-NB-2026-9921",
+                issue_type="Comprehensive Private Car Policy - Deductible Inquiry",
+                priority="Normal",
+                risk_tier="Low",
+                status="Resolved",
+                team="Team Alpha",
+                assigned_agent="Sarah Jenkins",
+                created_at=now_ts,
+            ),
+            TicketModel(
+                ticket_id="TCK-2026-002",
+                customer_id="CRM-102",
+                customer_name="Priya Nair",
+                policy_number="POL-NB-2026-4410",
+                issue_type="Zero Depreciation Bumper Claim Inquiry",
+                priority="Normal",
+                risk_tier="Low",
+                status="Resolved",
+                team="Team Alpha",
+                assigned_agent="Anita Ray",
+                created_at=now_ts,
+            ),
+            TicketModel(
+                ticket_id="TCK-2026-003",
+                customer_id="CRM-103",
+                customer_name="Amit Patel",
+                policy_number="POL-NB-2026-1189",
+                issue_type="Commercial Fleet Vehicle Policy - Endorsement",
+                priority="High Priority",
+                risk_tier="High",
+                status="Under Review",
+                team="Team Bravo",
+                assigned_agent="Rohan Gupta",
+                created_at=now_ts,
+            ),
+            TicketModel(
+                ticket_id="TCK-2026-004",
+                customer_id="CRM-104",
+                customer_name="Meera Iyer",
+                policy_number="POL-NB-2026-0104",
+                issue_type="Third-Party Liability Coverage Verification",
+                priority="Normal",
+                risk_tier="Medium",
+                status="Resolved",
+                team="Team Bravo",
+                assigned_agent="Emily Stone",
+                created_at=now_ts,
+            ),
         ]
+        for ft in fresh_tickets:
+            db.merge(ft)
 
-        # Generate 198 unique customer records and conversation transcripts (CRM-104 to CRM-301)
+        # Generate 198 unique customer & policy records (CRM-104 to CRM-301) without bulk fake static tickets
         for i in range(104, 302):
             c_id = f"CRM-{i}"
             pol_no = f"POL-NB-2026-{i:04d}"
@@ -249,7 +367,7 @@ def seed_database():
 
             cust = CustomerModel(
                 id=c_id,
-                name=fake.name(),
+                name="Meera Iyer" if i == 104 else fake.name(),
                 email=fake.email(),
                 phone=fake.phone_number(),
                 policy_number=pol_no,
@@ -271,25 +389,6 @@ def seed_database():
                 coverage_details=cov
             )
             db.add(pol)
-
-            # Generate centralized conversation record
-            if random.random() > 0.3:
-                conv_trans, conv_resp = random.choice(CONVERSATION_TRANSCRIPTS)
-                ag_id, ag_name, ag_team = TIER3_AGENTS[i % len(TIER3_AGENTS)]
-                conv = CustomerConversationModel(
-                    id=f"CONV-{1000 + i}",
-                    customer_id=c_id,
-                    customer_name=cust.name,
-                    agent_id=ag_id,
-                    agent_name=f"{ag_name} ({ag_team})",
-                    team=ag_team,
-                    channel=random.choice(["Voice Intake (STT)", "Text Copilot Chat"]),
-                    caller_sentiment=random.choice(["neutral", "anxious", "frustrated"]),
-                    transcript=conv_trans,
-                    ai_copilot_response=conv_resp,
-                    resolution_status=random.choice(["Resolved", "Resolved", "Escalated to Supervisor", "Pending Action"])
-                )
-                db.add(conv)
 
         # Seed initial pending approvals with 2-level RBAC metadata
         db.merge(ApprovalQueueModel(
@@ -324,7 +423,7 @@ def seed_database():
         req1 = SupportRequestModel(
             id="REQ-2026-001",
             customer_id="CRM-101",
-            channel="voice",
+            channel="text",
             original_query="Hello, I had a minor parking scrape last night on my vehicle. What is the compulsory deductible for my policy POL-NB-2026-9921?",
             redacted_query="Hello, I had a minor parking scrape last night on my vehicle. What is the compulsory deductible for my policy POL-NB-2026-9921?",
             status="answered",
@@ -384,8 +483,8 @@ def seed_database():
 
         db.commit()
         total_c = db.query(CustomerModel).count()
-        total_conv = db.query(CustomerConversationModel).count()
-        print(f"Successfully seeded database! Total Customers: {total_c}, Central Conversations: {total_conv}")
+        total_t = db.query(TicketModel).count()
+        print(f"Successfully seeded database! Total Customers: {total_c}, Team Tickets: {total_t}")
     except Exception as e:
         db.rollback()
         print(f"Error seeding database: {e}")
