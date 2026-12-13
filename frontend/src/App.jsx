@@ -821,6 +821,52 @@ export default function App() {
     }
   };
 
+  const [isRefiningPreview, setIsRefiningPreview] = useState(false);
+
+  const handlePreviewRefinedDraft = async (reqObj) => {
+    const textareaEl = document.getElementById(`edit-response-${reqObj.id}`);
+    const currentText = textareaEl?.value || reqObj.draft_answer || "";
+    if (!currentText.trim()) return;
+
+    setIsRefiningPreview(true);
+    try {
+      const res = await fetch(`${API_URL}/staff/refine-preview`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(user.token ? { "Authorization": `Bearer ${user.token}` } : {})
+        },
+        body: JSON.stringify({
+          draft_text: currentText,
+          customer_name: reqObj.customer_name,
+          policy_number: reqObj.policy_number
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (textareaEl && data.refined_answer) {
+          textareaEl.value = data.refined_answer;
+        }
+        showToast("✨ Internal clauses, citations, and handbook mentions trimmed for customer delivery!");
+        return;
+      }
+    } catch {
+      console.log("Refiner preview fallback");
+    } finally {
+      setIsRefiningPreview(false);
+    }
+
+    // Client-side fallback trim if offline
+    if (textareaEl) {
+      textareaEl.value = currentText
+        .replace(/\s*\[\s*\d+(?:\s*,\s*\d+)*\s*\]/g, "")
+        .replace(/\b(Under|under|Per|per|In|in)\s+(?:Clause|Section|Sub-?section|Article)\s+[A-Za-z0-9.()-]+\s*\(([^)]+)\)/g, "$1 $2")
+        .replace(/\b(?:Clause|Section|Sub-?section|Article)\s+[A-Za-z0-9.()-]+\s*/gi, "")
+        .replace(/(?:based on|according to|from)\s+(?:our|the)?\s*(?:Vehicle\s+Insurance\s+)?Policy\s+Handbook(?:\s*\([^)]*\))?(?:\s+text)?/gi, "under your policy terms");
+      showToast("✨ Trimmed internal details using offline fallback.");
+    }
+  };
+
   const handleApproveStaffResponse = async (reqId, approved, editedContent) => {
     // Sync ticket status to Resolved / Closed
     setTickets(prev => {
@@ -3022,9 +3068,23 @@ export default function App() {
 
                       {/* EDITABLE AI DRAFT ANSWER & CITATIONS */}
                       <div className="passage-content-box copilot-response-box" style={{ marginTop: "20px" }}>
-                        <span className="passage-title" style={{ color: "var(--accent-emerald)" }}>
-                          ⚡ AI Copilot Drafted Answer (Review/Edit before delivery):
-                        </span>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                          <span className="passage-title" style={{ color: "var(--accent-emerald)" }}>
+                            ⚡ AI Copilot Drafted Answer (Review/Edit before delivery):
+                          </span>
+                          <button
+                            type="button"
+                            className="table-action-btn"
+                            disabled={isRefiningPreview}
+                            onClick={() => handlePreviewRefinedDraft(selectedQueueRequest)}
+                            style={{ fontSize: "0.78rem", padding: "6px 12px" }}
+                          >
+                            {isRefiningPreview ? "Refining..." : "✨ Trim Internal Details (Customer Preview)"}
+                          </button>
+                        </div>
+                        <p style={{ fontSize: "0.76rem", color: "var(--text-muted)", margin: "6px 0 0 0" }}>
+                          🛡️ Customer Refining AI automatically trims clause/section numbers, `[1]` citations, and handbook mentions before final Customer Portal dispatch.
+                        </p>
                         <textarea
                           rows={8}
                           style={{ width: "100%", padding: "12px", borderRadius: "8px", border: "1px solid var(--border-color)", borderLeft: "4px solid var(--accent-emerald)", backgroundColor: "var(--bg-surface)", color: "var(--text-main)", fontSize: "0.92rem", marginTop: "8px", fontFamily: "inherit" }}

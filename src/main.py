@@ -17,6 +17,7 @@ from src.models import (
     SupportRequestModel, RequestMessageModel, StaffModel
 )
 from src.agent.graph import graph, run_graph_workflow
+from src.agent.refiner import refine_customer_response
 from src.auth import (
     create_access_token, verify_password, get_current_customer, get_current_staff,
     decode_access_token, require_csm, require_senior_csr_or_csm, validate_approval_permission
@@ -151,6 +152,11 @@ class UpdateTicketStatusInput(BaseModel):
     status: str
     team: Optional[str] = None
     assigned_agent: Optional[str] = None
+
+class RefineDraftInput(BaseModel):
+    draft_text: str
+    customer_name: Optional[str] = None
+    policy_number: Optional[str] = None
 
 
 def _serialize_ticket(t: TicketModel) -> dict:
@@ -467,7 +473,8 @@ async def get_customer_requests(
     result = []
     for req in requests:
         msgs = db.query(RequestMessageModel).filter(
-            RequestMessageModel.request_id == req.id
+            RequestMessageModel.request_id == req.id,
+            RequestMessageModel.sender_role.in_(["customer", "agent"])
         ).order_by(RequestMessageModel.created_at.asc()).all()
 
         result.append({
@@ -487,7 +494,7 @@ async def get_customer_requests(
                     "id": m.id,
                     "sender_role": m.sender_role,
                     "body": m.body,
-                    "citations": m.citations,
+                    "citations": [],
                     "created_at": m.created_at
                 }
                 for m in msgs
@@ -517,7 +524,8 @@ async def get_single_customer_request(
         )
 
     msgs = db.query(RequestMessageModel).filter(
-        RequestMessageModel.request_id == req.id
+        RequestMessageModel.request_id == req.id,
+        RequestMessageModel.sender_role.in_(["customer", "agent"])
     ).order_by(RequestMessageModel.created_at.asc()).all()
 
     return {
@@ -537,7 +545,7 @@ async def get_single_customer_request(
                 "id": m.id,
                 "sender_role": m.sender_role,
                 "body": m.body,
-                "citations": m.citations,
+                "citations": [],
                 "created_at": m.created_at
             }
             for m in msgs
@@ -921,14 +929,35 @@ async def process_customer_request_with_copilot(
         sse_broadcaster.broadcast_to_staff("ticket_updated", ticket_payload)
         sse_broadcaster.broadcast_to_staff("analytics_update", {"type": "ticket_updated", "ticket_id": ticket.ticket_id})
 
+    refined_preview = refine_customer_response(
+        draft_answer,
+        customer_name=cust.name if cust else None,
+        policy_number=cust.policy_number if cust else None,
+    )
+
     return {
         "status": "success",
         "request_id": req.id,
         "request_status": "awaiting_approval",
         "draft_answer": draft_answer,
+        "refined_preview": refined_preview,
         "citations": citations,
         "graph_response": graph_res
     }
+
+
+@app.post("/api/staff/refine-preview")
+async def preview_refined_customer_response(body: RefineDraftInput):
+    """
+    Runs the Customer-Facing Response Refining AI Layer on an internal staff draft
+    to preview how clauses, heading numbers, citations, and handbook mentions are trimmed.
+    """
+    refined = refine_customer_response(
+        body.draft_text,
+        customer_name=body.customer_name,
+        policy_number=body.policy_number,
+    )
+    return {"status": "success", "refined_answer": refined}
 
 @app.post("/api/staff/requests/{request_id}/approve")
 async def approve_and_dispatch_customer_request(
@@ -951,12 +980,20 @@ async def approve_and_dispatch_customer_request(
         RequestMessageModel.sender_role == "ai_draft"
     ).order_by(RequestMessageModel.created_at.desc()).first()
 
-    final_body = body.edited_content or (ai_draft_msg.body if ai_draft_msg else req.original_query)
-    citations = ai_draft_msg.citations if ai_draft_msg else []
+    raw_final_body = body.edited_content or (ai_draft_msg.body if ai_draft_msg else req.original_query)
+    cust = db.query(CustomerModel).filter(CustomerModel.id == req.customer_id).first()
 
     staff_ctx = _resolve_staff_context(authorization)
     if body.approved:
+        # Run Customer-Facing Refining AI Layer to trim internal clauses, headings, citations & handbook mentions
+        final_body = refine_customer_response(
+            raw_final_body,
+            customer_name=cust.name if cust else None,
+            policy_number=cust.policy_number if cust else None,
+        )
+
         req.status = "answered"
+        req.final_response = final_body
         req.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
         ticket = db.query(TicketModel).filter(TicketModel.customer_id == req.customer_id).order_by(TicketModel.created_at.desc()).first()
@@ -973,10 +1010,20 @@ async def approve_and_dispatch_customer_request(
             request_id=req.id,
             sender_role="agent",
             body=final_body,
-            citations=citations
+            citations=[]
         )
         db.add(agent_msg)
         db.commit()
+
+        upsert_support_request_mongo({
+            "id": req.id,
+            "customer_id": req.customer_id,
+            "original_query": req.original_query,
+            "redacted_query": req.redacted_query,
+            "status": req.status,
+            "final_response": final_body,
+            "updated_at": req.updated_at,
+        })
 
         if ticket:
             ticket_payload = _serialize_ticket(ticket)
@@ -992,14 +1039,14 @@ async def approve_and_dispatch_customer_request(
                 "id": req.id,
                 "status": "answered",
                 "answer_body": final_body,
-                "citations": citations,
+                "citations": [],
                 "updated_at": req.updated_at
             }
         )
 
         return {
             "status": "success",
-            "message": "Answer approved and dispatched to Customer Portal in real time.",
+            "message": "Answer refined and dispatched to Customer Portal in real time.",
             "request_status": "answered",
             "final_answer": final_body
         }
