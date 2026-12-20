@@ -23,6 +23,84 @@ const QUICK_STAFF_DIRECTORY = [
   { id: "STAFF-011", name: "Lisa Park", email: "lisa.park@northbridge.com", role: "Support Agent", tier: 3, team: "Team Bravo" }
 ];
 
+const SHOW_DEMO = import.meta.env.VITE_SHOW_DEMO === "true";
+
+const NAV_ITEMS = [
+  {
+    href: "#policies",
+    label: "Policies",
+    title: "Policy Coverage",
+    desc: "View Life, Health, Motor & Property coverage terms and declarations."
+  },
+  {
+    href: "#claims",
+    label: "Claims",
+    title: "Claims & Settlements",
+    desc: "Submit new claims, track settlement status, or upload documents."
+  },
+  {
+    href: "#renewals",
+    label: "Renewals",
+    title: "Policy Renewals",
+    desc: "Check upcoming renewal dates, premium quotes, and no-claim bonuses."
+  },
+  {
+    href: "#help",
+    label: "Help Centre",
+    title: "24×7 Support",
+    desc: "Chat with support, browse policy FAQs, or call 1800-000-0000."
+  }
+];
+
+const SiteHeader = () => (
+  <header className="nb-topbar">
+    <div className="nb-topbar-inner">
+      <div className="nb-brand">
+        <div className="nb-logo">NB</div>
+        <div>
+          <div className="nb-brand-name">NorthBridge Assurance</div>
+          <div className="nb-brand-sub">Life · Health · Motor · Property</div>
+        </div>
+      </div>
+      <nav className="nb-nav" aria-label="Primary navigation">
+        {NAV_ITEMS.map((item) => (
+          <div className="nb-nav-item" key={item.href}>
+            <a href={item.href} onClick={(e) => e.preventDefault()}>
+              {item.label}
+            </a>
+            <div className="nb-nav-tooltip" role="tooltip">
+              <span className="nb-nav-tooltip-title">{item.title}</span>
+              <span className="nb-nav-tooltip-desc">{item.desc}</span>
+            </div>
+          </div>
+        ))}
+      </nav>
+      <div className="nb-helpline">
+        <span>24×7 Helpline</span>
+        <strong>1800-000-0000</strong>
+      </div>
+    </div>
+  </header>
+);
+
+const SiteFooter = () => (
+  <footer className="nb-footer">
+    <div className="nb-footer-inner">
+      <p>© {new Date().getFullYear()} NorthBridge Assurance Ltd. All rights reserved.</p>
+      <p className="nb-footer-legal">
+        Insurance is the subject matter of solicitation. Registration No. [XXX].
+        Your personal data is processed in line with our Privacy Notice.
+      </p>
+      <div className="nb-footer-links">
+        <a href="#privacy" onClick={(e) => e.preventDefault()}>Privacy</a>
+        <a href="#terms" onClick={(e) => e.preventDefault()}>Terms</a>
+        <a href="#grievance" onClick={(e) => e.preventDefault()}>Grievance Redressal</a>
+        <a href="#accessibility" onClick={(e) => e.preventDefault()}>Accessibility</a>
+      </div>
+    </div>
+  </footer>
+);
+
 export default function App() {
   // ─── STATE MANAGEMENT ───
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -1318,13 +1396,10 @@ export default function App() {
   if (appRealm === "landing") {
     return (
       <div className={`gateway-container ${isDarkMode ? "dark" : ""}`}>
+        <SiteHeader />
         <div className="gateway-header">
-          <div className="gateway-logo-wrap">
-            <div className="logo-badge large-badge" style={{ width: "48px", height: "48px", fontSize: "1.4rem" }}>NB</div>
-            <span className="brand-title" style={{ fontSize: "2rem", color: "var(--text-main)", fontWeight: 800 }}>NorthBridge Assurance</span>
-          </div>
           <h1 className="gateway-headline">Enterprise Service Gateway</h1>
-          <p className="gateway-subtext">Select portal destination to proceed to your dedicated workspace.</p>
+          <p className="gateway-subtext">Select a portal to continue to your workspace.</p>
         </div>
 
         <div className="gateway-cards-grid">
@@ -1332,30 +1407,31 @@ export default function App() {
             <div className="gateway-card-icon">👤</div>
             <h2 className="gateway-card-title">Customer Self-Service Portal</h2>
             <p className="gateway-card-desc">
-              Dedicated portal for policyholders to submit confidential support inquiries, review grounded policy citations, and view staff-approved responses.
+              Submit confidential support enquiries, review policy citations, and view staff-approved responses.
             </p>
             <ul className="gateway-feature-list">
-              <li className="gateway-feature-item">✓ Confidential &amp; Isolated Text Support Chat</li>
-              <li className="gateway-feature-item">✓ Live PII Redaction Guardrails</li>
-              <li className="gateway-feature-item">✓ Real-Time SSE Response Notifications</li>
+              <li className="gateway-feature-item">✓ Confidential support chat</li>
+              <li className="gateway-feature-item">✓ Personal data protection</li>
+              <li className="gateway-feature-item">✓ Real-time response notifications</li>
             </ul>
-            <button className="gateway-action-btn customer">Access Customer Portal ➔</button>
+            <button className="gateway-action-btn customer">Access Customer Portal →</button>
           </div>
 
           <div className="gateway-card" onClick={() => setAppRealm("staff")}>
             <div className="gateway-card-icon">🏢</div>
             <h2 className="gateway-card-title">Staff Operations Cockpit</h2>
             <p className="gateway-card-desc">
-              Internal operations hub for CSRs, Senior CSRs, and CSMs to manage incoming customer queues, AI copilot drafts, and HITL approval gates.
+              Internal hub for CSRs, Senior CSRs, and CSMs to manage the customer queue, drafts, and approvals.
             </p>
             <ul className="gateway-feature-list">
-              <li className="gateway-feature-item">✓ Real-Time Incoming Requests Queue</li>
-              <li className="gateway-feature-item">✓ Multi-Agent LangGraph RAG Copilot</li>
-              <li className="gateway-feature-item">✓ 3-Tier Hierarchical RBAC Authorization</li>
+              <li className="gateway-feature-item">✓ Live incoming request queue</li>
+              <li className="gateway-feature-item">✓ AI copilot with grounded citations</li>
+              <li className="gateway-feature-item">✓ Role-based access control</li>
             </ul>
-            <button className="gateway-action-btn staff">Access Staff Cockpit ➔</button>
+            <button className="gateway-action-btn staff">Access Staff Cockpit →</button>
           </div>
         </div>
+        <SiteFooter />
       </div>
     );
   }
@@ -1364,8 +1440,8 @@ export default function App() {
   if (appRealm === "staff" && !isAuthenticated) {
     return (
       <div className={`login-page-container ${isDarkMode ? "dark" : ""}`}>
-        {/* Toast Notification Banner on Login Screen */}
-        {toastMessage && <div className="toast-notification">ℹ️ {toastMessage}</div>}
+        <SiteHeader />
+        {toastMessage && <div className="toast-notification">{toastMessage}</div>}
 
         <div className="login-split-card">
           <div className="login-brand-panel">
@@ -1373,144 +1449,220 @@ export default function App() {
               <div className="brand-icon">NB</div>
               <span className="brand-title">NorthBridge Operations</span>
             </div>
-            <h2 className="brand-headline">Grounded, governed AI copilot for enterprise insurance teams.</h2>
+            <h2 className="brand-headline">Staff operations and case management.</h2>
             <p className="brand-subtext">
-              Hierarchical 3-Level RBAC architecture: Support Agent (Frontline CSR), Technical Support Specialist (Senior CSR), and Customer Service Manager (CSM).
+              Authorised personnel only. All sessions and actions are logged in line with our information security policy.
             </p>
             <div className="brand-tags">
-              <span className="brand-tag">✓ Tier 3: Support Agent / CSR (Customer Calls)</span>
-              <span className="brand-tag">✓ Tier 2: Technical Support Specialist / Senior CSR</span>
-              <span className="brand-tag">✓ Tier 1: Customer Service Manager (CSM)</span>
+              <span className="brand-tag">Tier 3 · Support Agent (Customer Calls)</span>
+              <span className="brand-tag">Tier 2 · Technical Support Specialist</span>
+              <span className="brand-tag">Tier 1 · Customer Service Manager</span>
             </div>
           </div>
 
           <div className="login-form-panel">
-            <h3 className="form-title">Staff Operations Login</h3>
-            <p className="form-subtitle">Enter credentials or select staff member from directory below</p>
+            <h3 className="form-title">Staff sign-in</h3>
+            <p className="form-subtitle">Use your work credentials to access the cockpit.</p>
 
             {loginError && (
-              <div
-                style={{
-                  background: "#fee2e2",
-                  border: "1px solid #ef4444",
-                  color: "#991b1b",
-                  padding: "12px 16px",
-                  borderRadius: "8px",
-                  marginBottom: "18px",
-                  fontSize: "0.9rem",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "10px",
-                  fontWeight: 500
-                }}
-              >
-                <span style={{ fontSize: "1.2rem" }}>⚠️</span>
+              <div className="login-error">
+                <span>⚠️</span>
                 <span>{loginError}</span>
               </div>
             )}
 
             <form onSubmit={handleLogin} className="enterprise-login-form">
               <div className="form-group">
-                <label>Quick Staff Selector (11 Accounts / 3 Tiers)</label>
+                <label htmlFor="staff-select">Staff member</label>
                 <select
+                  id="staff-select"
                   className="login-preset-select"
                   value={selectedStaffId}
                   onChange={(e) => {
                     const id = e.target.value;
                     setSelectedStaffId(id);
-                    const selected = QUICK_STAFF_DIRECTORY.find(s => s.id === id);
+                    const selected = QUICK_STAFF_DIRECTORY.find((s) => s.id === id);
                     if (selected && e.target.form) {
                       e.target.form.email.value = selected.email;
                     }
                   }}
                 >
                   <optgroup label="Tier 1 — Executive Management">
-                    <option value="STAFF-001">👤 Alex Mercer (CSM) — alex.mercer@northbridge.com</option>
+                    <option value="STAFF-001">Alex Mercer (CSM)</option>
                   </optgroup>
-                  <optgroup label="Tier 2 — Technical Support Specialists (Senior CSR)">
-                    <option value="STAFF-002">👤 Riya Kapoor (Team Alpha Lead) — riya.kapoor@northbridge.com</option>
-                    <option value="STAFF-003">👤 James Wilson (Team Bravo Lead) — james.wilson@northbridge.com</option>
+                  <optgroup label="Tier 2 — Technical Support Specialists">
+                    <option value="STAFF-002">Riya Kapoor (Team Alpha Lead)</option>
+                    <option value="STAFF-003">James Wilson (Team Bravo Lead)</option>
                   </optgroup>
-                  <optgroup label="Tier 3 — Support Agents (Team Alpha — Riya Kapoor)">
-                    <option value="STAFF-004">👤 Sarah Jenkins (CSR 1) — sarah.jenkins@northbridge.com</option>
-                    <option value="STAFF-005">👤 Anita Ray (CSR 2) — anita.ray@northbridge.com</option>
-                    <option value="STAFF-006">👤 David Chen (CSR 3) — david.chen@northbridge.com</option>
-                    <option value="STAFF-007">👤 Priya Nair (CSR 4) — priya.nair@northbridge.com</option>
+                  <optgroup label="Tier 3 — Team Alpha">
+                    <option value="STAFF-004">Sarah Jenkins (CSR 1)</option>
+                    <option value="STAFF-005">Anita Ray (CSR 2)</option>
+                    <option value="STAFF-006">David Chen (CSR 3)</option>
+                    <option value="STAFF-007">Priya Nair (CSR 4)</option>
                   </optgroup>
-                  <optgroup label="Tier 3 — Support Agents (Team Bravo — James Wilson)">
-                    <option value="STAFF-008">👤 Rohan Gupta (CSR 5) — rohan.gupta@northbridge.com</option>
-                    <option value="STAFF-009">👤 Emily Stone (CSR 6) — emily.stone@northbridge.com</option>
-                    <option value="STAFF-010">👤 Arjun Mehta (CSR 7) — arjun.mehta@northbridge.com</option>
-                    <option value="STAFF-011">👤 Lisa Park (CSR 8) — lisa.park@northbridge.com</option>
+                  <optgroup label="Tier 3 — Team Bravo">
+                    <option value="STAFF-008">Rohan Gupta (CSR 5)</option>
+                    <option value="STAFF-009">Emily Stone (CSR 6)</option>
+                    <option value="STAFF-010">Arjun Mehta (CSR 7)</option>
+                    <option value="STAFF-011">Lisa Park (CSR 8)</option>
                   </optgroup>
                 </select>
               </div>
 
               <div className="form-group">
-                <label>Work Email</label>
+                <label htmlFor="staff-email">Work email</label>
                 <input
+                  id="staff-email"
                   type="email"
                   name="email"
-                  defaultValue="alex.mercer@northbridge.com"
                   placeholder="name@northbridge.com"
+                  autoComplete="username"
                   required
                 />
               </div>
 
               <div className="form-group">
-                <label>Password</label>
+                <label htmlFor="staff-password">Password</label>
                 <input
+                  id="staff-password"
                   type="password"
                   name="password"
-                  placeholder="Enter staff security password"
+                  placeholder="Enter your password"
+                  autoComplete="current-password"
                   required
                 />
               </div>
 
-              <button type="submit" className="login-btn" disabled={isLoggingIn}>
-                {isLoggingIn ? "Authenticating..." : "Authenticate & Launch Cockpit"}
+              <div className="login-help-row">
+                <span />
+                <button type="button" className="table-action-btn">Forgot password?</button>
+              </div>
+
+              <button type="submit" className="login-btn" disabled={isLoggingIn} style={{ marginTop: 18 }}>
+                {isLoggingIn ? "Signing in…" : "Sign in"}
               </button>
 
-              <div style={{ marginTop: "20px", paddingTop: "16px", borderTop: "1px solid var(--border-color)", textAlign: "center" }}>
-                <p style={{ fontSize: "0.85rem", color: "var(--text-subtle)", marginBottom: "10px" }}>
-                  Instant showcase entry (no password needed):
-                </p>
-                <button
-                  type="button"
-                  onClick={() => handleStaffDemoLogin(selectedStaffId)}
-                  className="demo-login-btn"
-                  disabled={isLoggingIn}
-                  style={{
-                    width: "100%",
-                    padding: "12px",
-                    background: "linear-gradient(135deg, #10b981 0%, #059669 100%)",
-                    color: "#ffffff",
-                    border: "none",
-                    borderRadius: "8px",
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    fontSize: "0.95rem",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: "8px"
-                  }}
-                >
-                  🚀 Instant 1-Click Launch Cockpit
-                </button>
-              </div>
+              {SHOW_DEMO && (
+                <div className="login-divider">
+                  <p>Demo access (development only)</p>
+                  <button
+                    type="button"
+                    onClick={() => handleStaffDemoLogin(selectedStaffId)}
+                    className="demo-login-btn"
+                    disabled={isLoggingIn}
+                  >
+                    Launch cockpit without password
+                  </button>
+                </div>
+              )}
 
               <button
                 type="button"
                 className="table-action-btn"
-                style={{ marginTop: "16px", width: "100%", textAlign: "center", padding: "10px" }}
+                style={{ marginTop: 18, width: "100%", textAlign: "center", padding: 10 }}
                 onClick={() => setAppRealm("landing")}
               >
-                ← Return to Service Gateway
+                ← Back to Service Gateway
               </button>
+
+              <p className="login-secure-note">🔒 Secure connection · Session times out after inactivity</p>
             </form>
           </div>
         </div>
+        <SiteFooter />
+      </div>
+    );
+  }
+
+  // ─── UNAUTHENTICATED CUSTOMER LOGIN SCREEN ───
+  if (appRealm === "customer" && !portalAuth.isAuthenticated) {
+    return (
+      <div className={`login-page-container ${isDarkMode ? "dark" : ""}`}>
+        <SiteHeader />
+        {toastMessage && <div className="toast-notification">{toastMessage}</div>}
+        <div className="portal-login-card">
+          <div className="brand-logo-wrap" style={{ justifyContent: "center", marginBottom: 20 }}>
+            <div className="nb-logo">NB</div>
+            <span className="brand-title" style={{ color: "var(--nb-text)" }}>Customer Portal</span>
+          </div>
+          <h3 className="form-title" style={{ textAlign: "center" }}>Sign in to your account</h3>
+          <p className="form-subtitle" style={{ textAlign: "center", marginBottom: 24 }}>
+            View your policy, submit an enquiry, and track replies from our team.
+          </p>
+
+          <form onSubmit={handlePortalCustomerLogin} className="enterprise-login-form">
+            <div className="form-group">
+              <label htmlFor="cust-email">Policy email or account ID</label>
+              <input
+                id="cust-email"
+                type="text"
+                name="email"
+                placeholder="name@example.com"
+                autoComplete="username"
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="cust-password">Password</label>
+              <input
+                id="cust-password"
+                type="password"
+                name="password"
+                placeholder="Enter your password"
+                autoComplete="current-password"
+                required
+              />
+            </div>
+
+            <div className="login-help-row">
+              <span />
+              <button type="button" className="table-action-btn">Forgot password?</button>
+            </div>
+
+            <button type="submit" className="login-btn" style={{ marginTop: 18 }}>
+              Sign in
+            </button>
+          </form>
+
+          {SHOW_DEMO && (
+            <div className="login-divider">
+              <p>Demo customers (development only)</p>
+              <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
+                {DEMO_CUSTOMERS.map((cust) => (
+                  <button
+                    key={cust.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedDemoCustomerId(cust.id);
+                      handlePortalDemoLogin(cust.id);
+                    }}
+                    className="demo-login-btn"
+                    style={{
+                      width: "auto",
+                      padding: "8px 14px",
+                      background: selectedDemoCustomerId === cust.id ? "var(--nb-navy-2)" : "#fff",
+                      color: selectedDemoCustomerId === cust.id ? "#fff" : "var(--nb-navy)",
+                    }}
+                  >
+                    {cust.name} ({cust.id})
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="table-action-btn"
+            style={{ marginTop: 18, width: "100%", textAlign: "center", padding: 10 }}
+            onClick={() => setAppRealm("landing")}
+          >
+            ← Back to Service Gateway
+          </button>
+          <p className="login-secure-note">🔒 Secure connection · Your chats are private</p>
+        </div>
+        <SiteFooter />
       </div>
     );
   }
@@ -1522,80 +1674,9 @@ export default function App() {
       {toastMessage && <div className="toast-notification">ℹ️ {toastMessage}</div>}
 
       {/* CUSTOMER PORTAL REALM WORKSPACE */}
-      {appRealm === "customer" && (
+      {appRealm === "customer" && portalAuth.isAuthenticated && (
         <div className="portal-container" style={{ padding: "28px", maxWidth: "1200px", margin: "0 auto", width: "100%" }}>
-          {!portalAuth.isAuthenticated ? (
-            /* CUSTOMER LOGIN SCREEN */
-            <div className="portal-login-card">
-              <div className="brand-logo-wrap" style={{ justifyContent: "center", marginBottom: "20px" }}>
-                <div className="logo-badge">NB</div>
-                <span className="brand-title" style={{ color: "var(--text-main)" }}>NorthBridge Customer Portal</span>
-              </div>
-              <h3 className="form-title" style={{ textAlign: "center" }}>Customer Sign-In</h3>
-              <p className="form-subtitle" style={{ textAlign: "center", marginBottom: "24px" }}>
-                Access policy details, submit confidential support inquiries, and track real-time staff-approved answers.
-              </p>
-
-              <form onSubmit={handlePortalCustomerLogin} className="enterprise-login-form">
-                <div className="form-group">
-                  <label>Customer Policy Email or Account ID</label>
-                  <input type="text" name="email" defaultValue="rahul.verma@example.com" placeholder="e.g. rahul.verma@example.com" required />
-                </div>
-
-                <div className="form-group">
-                  <label>Account Password</label>
-                  <input type="password" name="password" placeholder="Enter account password" required />
-                </div>
-
-                <button type="submit" className="login-btn">
-                  Sign In to Customer Portal
-                </button>
-              </form>
-
-              <div style={{ marginTop: "28px", paddingTop: "20px", borderTop: "1px solid var(--border-color)", textAlign: "center" }}>
-                <span style={{ fontSize: "0.9rem", color: "var(--text-subtle)", fontWeight: 600 }}>Quick Demo Entry (Confidential Multi-Customer Sandbox):</span>
-                <div style={{ display: "flex", gap: "8px", justifyContent: "center", marginTop: "12px", flexWrap: "wrap" }}>
-                  {DEMO_CUSTOMERS.map((cust) => (
-                    <button
-                      key={cust.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedDemoCustomerId(cust.id);
-                        handlePortalDemoLogin(cust.id);
-                      }}
-                      className="demo-login-btn"
-                      style={{
-                        margin: 0,
-                        padding: "8px 14px",
-                        fontSize: "0.84rem",
-                        backgroundColor: selectedDemoCustomerId === cust.id ? "#2563eb" : "var(--card-bg, #f8fafc)",
-                        color: selectedDemoCustomerId === cust.id ? "#ffffff" : "var(--text-main)",
-                        border: "1px solid var(--border-color)",
-                        borderRadius: "6px",
-                        cursor: "pointer",
-                        fontWeight: 600
-                      }}
-                    >
-                      👤 {cust.name} ({cust.id})
-                    </button>
-                  ))}
-                </div>
-                <div style={{ marginTop: "10px", fontSize: "0.78rem", color: "var(--text-subtle)" }}>
-                  🔒 Each customer has strict chat confidentiality. Switching accounts verifies chat isolation.
-                </div>
-                <button
-                  type="button"
-                  className="table-action-btn"
-                  style={{ marginTop: "16px", width: "100%", textAlign: "center", padding: "10px" }}
-                  onClick={() => setAppRealm("landing")}
-                >
-                  ← Return to Service Gateway
-                </button>
-              </div>
-            </div>
-          ) : (
-            /* AUTHENTICATED CUSTOMER PORTAL WORKSPACE */
-            <div className="portal-workspace">
+          <div className="portal-workspace">
               {/* PORTAL TOP NAVIGATION HEADER */}
               <div className="sub-navbar-header" style={{ marginBottom: "24px" }}>
                 <div className="sub-navbar-left" style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
@@ -1813,7 +1894,6 @@ export default function App() {
                 </div>
               )}
             </div>
-          )}
         </div>
       )}
 
