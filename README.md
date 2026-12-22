@@ -30,7 +30,7 @@ Application: https://intellidesk-ai-customer-support-gules.vercel.app
 
 Customers can securely access their portal using their policy email or CRM account ID and password.
 
-![Customer Portal Login](docs\Images\CustomerPortal_Login.png)
+![Customer Portal](src\docs\Images\CustomerPortal_Login.png)
 
 
 The portal provides access to insurance-related services, allowing customers to submit enquiries, check policy-related information, and track responses from the support team.
