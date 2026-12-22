@@ -39,11 +39,13 @@ The portal provides access to insurance-related services, allowing customers to 
 
 
 
-# 2. Submitting a Customer Support Request
+# 2. Customer Submitting their Query or issue
 
 After logging in, customers can describe their insurance-related issues in natural language.
 
 For example, a customer might report vehicle damage caused by driving through a waterlogged road and ask whether the damage is covered under their insurance policy.
+
+![Customer Submitting their Query or issue](src/docs/Images/CustomerQueryArea_in_Portal01.png)
 
 Instead of navigating complicated insurance procedures themselves, customers simply explain their problems and submit their requests.
 
@@ -56,6 +58,8 @@ An important privacy feature is already active at this stage: Sensitive informat
 Once a request is submitted, the system generates a unique request ID and creates a corresponding support ticket.
 
 Customers can visit the My Requests section to track their enquiries and monitor their status.
+
+![Customer Request Tracking ](src/docs/Images/Customer_SendQuery01.png)
 
 This provides transparency into the support process without requiring customers to repeatedly contact the company's support department.
 
@@ -77,6 +81,9 @@ The submitted request is registered as a support ticket and becomes available in
 
 A frontline customer support employee logs into the Staff Operations Cockpit.
 
+![Frontline Agent Logging](src/docs/Images/FrontlineAgent_LoginPg.png)
+
+
 The Incoming Queue displays customer requests along with relevant information, such as:
 
 Customer details and account context.
@@ -90,6 +97,9 @@ Request submission date.
 Current ticket status.
 
 Available actions.
+
+![Frontline Agent Dashboard](src/docs/Images/FrontlineAgent_Dash01.png)
+
 
 Employees can identify new, pending, and answered requests from a centralized interface.
 
@@ -110,6 +120,8 @@ Tax identification details.
 Card numbers.
 
 Other supported sensitive identifiers.
+
+![Automatic PII Redaction](src/docs/Images/Automatic_PII_Redaction.png)
 
 Detected information is replaced with appropriate placeholders.
 
